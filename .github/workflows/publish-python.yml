@@ -1,0 +1,28 @@
+name: Publish Python
+on:
+  push:
+    tags: ['py-v*']
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Check the tag matches the version
+        run: |
+          version=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          test "py-v$version" = "$GITHUB_REF_NAME"
+      - run: uv venv && uv pip install -e . --group test && uv run --no-sync pytest tests/unit_tests
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist

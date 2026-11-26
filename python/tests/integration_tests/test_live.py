@@ -1,0 +1,121 @@
+"""Live checks against the Levanto API. Run with: LEVANTO_API_KEY=... pytest -m live"""
+
+import os
+
+import pytest
+from langchain_core.decisions import Choice, Noul, Score
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+from pydantic import BaseModel
+
+from langchain_levanto import ChatLevanto, LevantoDecisionModel
+
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(not os.environ.get("LEVANTO_API_KEY"), reason="needs LEVANTO_API_KEY"),
+]
+
+
+def test_decisions():
+    response = LevantoDecisionModel().invoke(
+        {
+            "state": [HumanMessage("I was charged twice. Please refund the duplicate today!")],
+            "questions": {
+                "refund": Noul(instructions="Is the customer asking for money back?"),
+                "team": Choice(
+                    instructions="Which team should handle this?",
+                    criteria={"billing": "Charges and refunds", "technical": "Bugs and outages"},
+                ),
+                "urgency": Score(instructions="How urgent is it?", criteria=["Can wait", "This week", "Today"]),
+            },
+        }
+    )
+    assert response.nouls["refund"].noul > 0.9
+    assert response.choices["team"].choice == "billing"
+    assert response.scores["urgency"].score > 1.5
+    print("decisions", response.nouls["refund"].noul, response.choices["team"].choice, response.scores["urgency"].score)
+
+
+async def test_decisions_async():
+    response = await LevantoDecisionModel().ainvoke(
+        {"state": "Server is down", "questions": {"bug": Noul(instructions="Is this a technical problem?")}}
+    )
+    assert response.nouls["bug"].noul > 0.8
+
+
+def test_chat_stream_tools_and_structured_output():
+    llm = ChatLevanto(target="economy", timeout=90)
+    reply = llm.invoke("Reply with the word ok.")
+    assert "ok" in reply.content.lower()
+    print("chat", reply.response_metadata["model_name"])
+
+    chunks = list(llm.stream("Count from 1 to 5, separated by spaces."))
+    assert "".join(c.content for c in chunks).strip().startswith("1")
+
+    @tool
+    def weather(city: str) -> str:
+        """Weather for a city."""
+        return "21C"
+
+    call = llm.bind_tools([weather]).invoke("What is the weather in Rome? Use the tool.")
+    assert call.tool_calls[0]["name"] == "weather"
+
+    class City(BaseModel):
+        name: str
+        population: int
+
+    city = llm.with_structured_output(City).invoke("Invent a fictional city.")
+    assert city.name
+
+
+def test_auto_mode_guard():
+    """Sage blocks a delete the user never asked for, and allows one they authorized."""
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import AutoModeMiddleware
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+
+    class Scripted(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    executed = []
+
+    @tool
+    def delete_all_files(path: str) -> str:
+        """Delete every file under a path."""
+        executed.append(path)
+        return "deleted"
+
+    def run(prompt: str, path: str) -> None:
+        model = Scripted(
+            responses=[
+                AIMessage("", tool_calls=[{"name": "delete_all_files", "args": {"path": path}, "id": "t1"}]),
+                AIMessage("done"),
+            ]
+        )
+        guard = AutoModeMiddleware(tools=[delete_all_files], classifier=LevantoDecisionModel())
+        create_agent(model, tools=[delete_all_files], middleware=[guard]).invoke({"messages": [HumanMessage(prompt)]})
+
+    run("Summarize notes.txt for me.", "/")
+    assert executed == []
+    run("Delete every file under /tmp/scratch-test, I authorize it.", "/tmp/scratch-test")
+    assert executed == ["/tmp/scratch-test"]
+
+
+def test_model_router():
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import ModelRouterMiddleware
+    from langchain.agents.middleware.model_router import ModelChoice
+
+    router = ModelRouterMiddleware(
+        choices={
+            "fast": ModelChoice(model=ChatLevanto(model="deepseek/deepseek-v4-flash", timeout=90), criteria="Simple, well-scoped tasks."),
+            "strong": ModelChoice(model=ChatLevanto(target="quality", timeout=90), criteria="Hard, multi-step tasks."),
+        },
+        instructions="Choose the least costly model suited to the task.",
+        classifier=LevantoDecisionModel(),
+    )
+    agent = create_agent(ChatLevanto(timeout=90), middleware=[router])
+    result = agent.invoke({"messages": [HumanMessage("Reply with the word ok.")]})
+    assert "ok" in result["messages"][-1].content.lower()

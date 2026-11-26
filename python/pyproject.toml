@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "langchain-levanto"
+version = "0.1.0"
+description = "Levanto for LangChain: Sage decisions and Levanto's LLMs."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Levanto", email = "marco@levanto.ai" }]
+requires-python = ">=3.11,<4.0"
+dependencies = [
+    "langchain-core>=1.8.0,<2.0.0",
+    "langchain-openai>=1.1.0,<2.0.0",
+    "httpx>=0.27,<1.0",
+]
+keywords = ["langchain", "levanto", "sage", "decision model", "llm", "router"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://docs.levanto.ai/integrations/langchain"
+Repository = "https://github.com/levantolabs/langchain-levanto"
+Changelog = "https://github.com/levantolabs/langchain-levanto/blob/main/python/CHANGELOG.md"
+
+[dependency-groups]
+test = ["pytest>=8", "pytest-asyncio>=0.24", "langchain>=1.5.0,<2.0.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["langchain_levanto"]
+
+[tool.hatch.build.targets.sdist]
+include = ["langchain_levanto", "tests", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: calls the real Levanto API (needs LEVANTO_API_KEY)"]

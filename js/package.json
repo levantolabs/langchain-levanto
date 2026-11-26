@@ -1,0 +1,69 @@
+{
+  "name": "@levanto/langchain",
+  "version": "0.1.0",
+  "description": "Levanto for LangChain.js: Sage decisions and Levanto's LLMs.",
+  "license": "MIT",
+  "author": "Levanto",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/levantolabs/langchain-levanto.git",
+    "directory": "js"
+  },
+  "homepage": "https://docs.levanto.ai/integrations/langchain",
+  "keywords": [
+    "langchain",
+    "levanto",
+    "sage",
+    "decision model",
+    "llm",
+    "router"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run test/unit",
+    "test:live": "vitest run test/live",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "@langchain/core": "^1.5.0",
+    "@langchain/openai": "^1.8.0"
+  },
+  "devDependencies": {
+    "@langchain/core": "^1.5.1",
+    "@langchain/openai": "^1.8.5",
+    "@types/node": "^22.20.7",
+    "langchain": "^1.6.8",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7",
+    "zod": "^4.6.7"
+  }
+}
