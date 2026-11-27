@@ -1,5 +1,6 @@
 """Live checks against the Levanto API. Run with: LEVANTO_API_KEY=... pytest -m live"""
 
+import json
 import os
 
 import pytest
@@ -119,3 +120,36 @@ def test_model_router():
     agent = create_agent(ChatLevanto(timeout=90), middleware=[router])
     result = agent.invoke({"messages": [HumanMessage("Reply with the word ok.")]})
     assert "ok" in result["messages"][-1].content.lower()
+
+
+INVOICE = (
+    "INVOICE 2026-117\nNordlicht GmbH, Hamburg\n2 x Espresso machine service: 480.00 EUR\n"
+    "1 x Descaling kit: 60.00 EUR\nTotal due: 540.00 EUR\nDue date: 21 November 2026"
+)
+
+
+def test_extract_tool_directly_and_in_an_agent():
+    from langchain.agents import create_agent
+    from langchain_core.messages import ToolMessage
+
+    from langchain_levanto import ChatLevanto, LevantoExtractTool
+
+    tool = LevantoExtractTool(
+        fields={
+            "vendor": "the company issuing the invoice",
+            "total": {"type": "money"},
+            "due_date": {"type": "date"},
+            "po": "purchase order number",
+        }
+    )
+    data = tool.extract(INVOICE)
+    assert data["values"]["total"] == {"amount": 540.0, "currency": "EUR"}
+    assert data["values"]["due_date"] == "2026-11-21"
+    assert data["values"]["po"] is None
+
+    agent = create_agent(ChatLevanto(timeout=90), tools=[tool])
+    result = agent.invoke({"messages": [("user", f"Use the levanto_extract tool, then tell me the total due.\n\n{INVOICE}")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert tool_messages
+    assert json.loads(tool_messages[0].content)["values"]["total"]["amount"] == 540
+    assert "540" in result["messages"][-1].content

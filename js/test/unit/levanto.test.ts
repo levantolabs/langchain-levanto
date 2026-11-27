@@ -2,7 +2,7 @@ import type { Question } from '@langchain/core/decisions';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ChatLevanto, LevantoAPIError, LevantoDecisionModel } from '../../src/index.js';
+import { ChatLevanto, LevantoAPIError, LevantoDecisionModel, LevantoExtractTool } from '../../src/index.js';
 
 const KEY = 'lv_live_test';
 
@@ -163,5 +163,66 @@ describe('ChatLevanto', () => {
     const city = await llm.withStructuredOutput(z.object({ name: z.string() }), { method: 'jsonSchema' }).invoke('A city.');
     expect(calls[0].body.response_format.type).toBe('json_schema');
     expect(city).toEqual({ name: 'Rome' });
+  });
+});
+
+const EXTRACTED = {
+  values: { total: { amount: 540, currency: 'EUR' }, products: ['Service', 'Kit'], po: null },
+  results: {
+    total: { value: { amount: 540, currency: 'EUR' }, text: '540.00 EUR', start: 1, end: 2, probability: 0.99 },
+    products: { values: [{ value: 'Service', text: 'Service', probability: 0.92 }, { value: 'Kit', text: 'Kit', probability: 0.91 }] },
+    po: { value: null, text: null, probability: 1 },
+  },
+  meta: { model: 'levanto-sage-2' },
+};
+const FIELDS = { total: { type: 'money' as const }, products: ['a product billed'] as [string], po: 'purchase order number' };
+
+describe('LevantoExtractTool', () => {
+  it('with fixed fields takes only content and calls /v1/extract', async () => {
+    const { fetch, calls } = mockFetch({ body: EXTRACTED });
+    const tool = new LevantoExtractTool({ apiKey: KEY, fields: FIELDS, fetch });
+    expect(tool.name).toBe('levanto_extract');
+    expect(Object.keys((tool.schema as any).properties)).toEqual(['content']);
+    expect(tool.description).toContain('total, products, po');
+    const data = await tool.extract('INVOICE ...');
+    expect(calls[0].url).toBe('https://api.levanto.ai/v1/extract');
+    expect(calls[0].headers.get('authorization')).toBe(`Bearer ${KEY}`);
+    expect(calls[0].body).toEqual({ content: 'INVOICE ...', extract: FIELDS });
+    expect(data.values.total).toEqual({ amount: 540, currency: 'EUR' });
+  });
+
+  it('answers an agent tool call with values, sources and the full response as artifact', async () => {
+    const { fetch } = mockFetch({ body: EXTRACTED });
+    const tool = new LevantoExtractTool({ apiKey: KEY, fetch });
+    expect((tool.schema as any).required).toEqual(['content', 'fields']);
+    const message = await tool.invoke({ name: 'levanto_extract', args: { content: 'INVOICE ...', fields: FIELDS }, id: 't1', type: 'tool_call' });
+    expect(message.tool_call_id).toBe('t1');
+    expect(JSON.parse(message.content as string)).toEqual({
+      values: EXTRACTED.values,
+      sources: {
+        total: { text: '540.00 EUR', probability: 0.99 },
+        products: [{ text: 'Service', probability: 0.92 }, { text: 'Kit', probability: 0.91 }],
+        po: null,
+      },
+    });
+    expect(message.artifact).toEqual(EXTRACTED);
+  });
+
+  it('retries 503, stops on 413, validates input and keeps the key out of JSON', async () => {
+    let m = mockFetch({ status: 503, body: { detail: 'busy' } }, { body: EXTRACTED });
+    await new LevantoExtractTool({ apiKey: KEY, fields: FIELDS, fetch: m.fetch }).extract('x');
+    expect(m.calls).toHaveLength(2);
+    m = mockFetch({ status: 413, body: { detail: 'Content plus definitions exceed 16384 tokens' } });
+    const tool = new LevantoExtractTool({ apiKey: KEY, fields: FIELDS, fetch: m.fetch });
+    const error = await tool.extract('x').catch(e => e);
+    expect(error).toBeInstanceOf(LevantoAPIError);
+    expect(error.message).toMatch(/413: Content plus definitions/);
+    expect(m.calls).toHaveLength(1);
+    const open = new LevantoExtractTool({ apiKey: KEY, fetch: m.fetch });
+    await expect(open.extract('x')).rejects.toThrow(/Say which fields/);
+    await expect(open.extract('  ', FIELDS)).rejects.toThrow(/document's text/);
+    expect(() => new LevantoExtractTool({ apiKey: KEY, fields: {} })).toThrow(/at least one field/);
+    expect(JSON.stringify(tool)).not.toContain(KEY);
+    expect(() => new LevantoExtractTool()).toThrow(/LEVANTO_API_KEY/);
   });
 });

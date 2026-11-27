@@ -6,7 +6,7 @@ import { tool } from '@langchain/core/tools';
 import { autoModeMiddleware, createAgent, modelRouterMiddleware } from 'langchain';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ChatLevanto, LevantoDecisionModel } from '../../src/index.js';
+import { ChatLevanto, LevantoDecisionModel, LevantoExtractTool } from '../../src/index.js';
 
 const live = process.env.LEVANTO_API_KEY ? describe : describe.skip;
 
@@ -101,5 +101,21 @@ live('live', { timeout: 120_000 }, () => {
     const result = await agent.invoke({ messages: [new HumanMessage('Reply with the word ok.')] });
     expect(String(result.messages.at(-1)?.content).toLowerCase()).toContain('ok');
     expect(result.modelRoute?.choice).toBe('fast');
+  });
+
+  it('extracts fields, directly and as an agent tool', async () => {
+    const invoice = 'INVOICE 2026-117\nNordlicht GmbH, Hamburg\n2 x Espresso machine service: 480.00 EUR\n1 x Descaling kit: 60.00 EUR\nTotal due: 540.00 EUR\nDue date: 21 November 2026';
+    const tool = new LevantoExtractTool({ fields: { vendor: 'the company issuing the invoice', total: { type: 'money' }, due_date: { type: 'date' }, po: 'purchase order number' } });
+    const data = await tool.extract(invoice);
+    expect(data.values.total).toEqual({ amount: 540, currency: 'EUR' });
+    expect(data.values.due_date).toBe('2026-11-21');
+    expect(data.values.po).toBeNull();
+
+    const agent = createAgent({ model: new ChatLevanto({ timeout: 90_000 }), tools: [tool] });
+    const result = await agent.invoke({ messages: [new HumanMessage(`Use the levanto_extract tool, then tell me the total due.\n\n${invoice}`)] });
+    const toolMessages = result.messages.filter(m => m.getType() === 'tool');
+    expect(toolMessages.length).toBeGreaterThan(0);
+    expect(JSON.parse(String(toolMessages[0].content)).values.total.amount).toBe(540);
+    expect(String(result.messages.at(-1)?.content)).toMatch(/540/);
   });
 });

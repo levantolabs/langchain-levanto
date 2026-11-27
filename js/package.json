@@ -1,7 +1,7 @@
 {
   "name": "@levanto/langchain",
-  "version": "0.1.0",
-  "description": "Levanto for LangChain.js: Sage decisions and Levanto's LLMs.",
+  "version": "0.2.0",
+  "description": "Levanto for LangChain.js: Sage decisions and extraction, and Levanto's LLMs.",
   "license": "MIT",
   "author": "Levanto",
   "type": "module",

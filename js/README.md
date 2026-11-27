@@ -1,6 +1,6 @@
 # @levanto/langchain
 
-Levanto for LangChain.js: Sage decisions and Levanto's LLMs.
+Levanto for LangChain.js: Sage decisions and extraction, and Levanto's LLMs.
 
 ```bash
 npm install @levanto/langchain @langchain/core @langchain/openai
@@ -31,6 +31,20 @@ response.scores.urgency.score; // 1.99, from 0 to 2
 ```
 
 Options: `reasoning` (`'off'`, `'auto'`, `'on'`), `grounding`, `timeout` (15 s by default, 60 s with reasoning), `maxRetries`. Box questions and images aren't supported; for images, call [`POST /decide`](https://docs.levanto.ai/decision-model/quickstart).
+
+## Extraction
+
+```ts
+import { LevantoExtractTool } from '@levanto/langchain';
+
+const invoices = new LevantoExtractTool({
+  fields: { vendor: 'the company issuing the invoice', total: { type: 'money' }, due_date: { type: 'date' } },
+});
+(await invoices.extract(invoiceText)).values;
+// { vendor: 'Nordlicht GmbH', total: { amount: 540, currency: 'EUR' }, due_date: '2026-11-21' }
+```
+
+It's a LangChain tool, so an agent can call it: `createAgent({ model, tools: [invoices] })`. Without `fields`, the agent picks the fields on each call. A value is `null` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `duration`; a one-item list (`['a product billed']`) returns every mention.
 
 ## Guard and route agents
 

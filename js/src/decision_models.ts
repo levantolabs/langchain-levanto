@@ -134,7 +134,7 @@ export class LevantoDecisionModel extends BaseDecisionModel {
 }
 
 /** Retry connection errors, 429, 502 and 503; stop on everything else, timeouts included. */
-function stopUnlessRetryable(error: unknown): void {
+export function stopUnlessRetryable(error: unknown): void {
   if (error instanceof LevantoAPIError) {
     if (!RETRY_STATUS.has(error.status)) throw error;
     return;
@@ -185,7 +185,7 @@ function hasMedia(value: unknown): boolean {
   return false;
 }
 
-function toError(status: number, text: string): LevantoAPIError {
+export function toError(status: number, text: string): LevantoAPIError {
   let message = text || 'request failed';
   let code: string | undefined;
   try {

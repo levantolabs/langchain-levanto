@@ -1,6 +1,6 @@
 # langchain-levanto
 
-Levanto for LangChain: Sage decisions and Levanto's LLMs.
+Levanto for LangChain: Sage decisions and extraction, and Levanto's LLMs.
 
 ```bash
 pip install langchain-levanto
@@ -35,6 +35,22 @@ response.scores["urgency"].score   # 1.99, from 0 to 2
 ```
 
 Options: `reasoning` (`"off"`, `"auto"`, `"on"`), `grounding`, `timeout` (15 s by default, 60 s with reasoning), `max_retries`. `Box` questions and images aren't supported; for images, call [`POST /decide`](https://docs.levanto.ai/decision-model/quickstart).
+
+## Extraction
+
+```python
+from langchain_levanto import LevantoExtractTool
+
+invoices = LevantoExtractTool(fields={
+    "vendor": "the company issuing the invoice",
+    "total": {"type": "money"},
+    "due_date": {"type": "date"},
+})
+invoices.extract(invoice_text)["values"]
+# {"vendor": "Nordlicht GmbH", "total": {"amount": 540.0, "currency": "EUR"}, "due_date": "2026-11-21"}
+```
+
+It's a LangChain tool, so an agent can call it: `create_agent(model, tools=[invoices])`. Without `fields`, the agent picks the fields on each call. A value is `None` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `duration`; a one-item list (`["a product billed"]`) returns every mention.
 
 ## Guard and route agents
 

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "langchain-levanto"
-version = "0.1.0"
-description = "Levanto for LangChain: Sage decisions and Levanto's LLMs."
+version = "0.2.0"
+description = "Levanto for LangChain: Sage decisions and extraction, and Levanto's LLMs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
