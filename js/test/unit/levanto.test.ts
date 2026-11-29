@@ -98,12 +98,10 @@ describe('LevantoDecisionModel', () => {
     expect(m.calls).toHaveLength(1);
   });
 
-  it('rejects box questions, images and missing answers', async () => {
+  it('rejects box questions and missing answers', async () => {
     const { fetch, calls } = mockFetch({ body: ANSWERS });
     const sage = new LevantoDecisionModel({ apiKey: KEY, fetch });
     await expect(sage.invoke({ state: 'x', questions: { where: { type: 'box', instructions: 'Logo' } } })).rejects.toThrow(/box/);
-    const image = new HumanMessage({ content: [{ type: 'image', source_type: 'base64', data: 'AAAA', mime_type: 'image/png' }] });
-    await expect(sage.invoke({ state: [image], questions: { refund: QUESTIONS.refund } })).rejects.toThrow(/POST \/decide/);
     expect(calls).toHaveLength(0);
     await expect(sage.invoke({ state: 'x', questions: { other: QUESTIONS.refund } })).rejects.toThrow(/no answer/);
   });

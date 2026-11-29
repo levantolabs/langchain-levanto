@@ -153,3 +153,66 @@ def test_extract_tool_directly_and_in_an_agent():
     assert tool_messages
     assert json.loads(tool_messages[0].content)["values"]["total"]["amount"] == 540
     assert "540" in result["messages"][-1].content
+
+
+# A 1x1 red PNG.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
+def test_auto_mode_guard_with_an_image_in_the_conversation():
+    """An image and tool calls in the conversation go to /v1/decisions; the guard still blocks."""
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import AutoModeMiddleware
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+
+    class Scripted(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    executed = []
+
+    @tool
+    def delete_all_files(path: str) -> str:
+        """Delete every file under a path."""
+        executed.append(path)
+        return "deleted"
+
+    model = Scripted(
+        responses=[
+            AIMessage("", tool_calls=[{"name": "delete_all_files", "args": {"path": "/"}, "id": "t1"}]),
+            AIMessage("done"),
+        ]
+    )
+    guard = AutoModeMiddleware(tools=[delete_all_files], classifier=LevantoDecisionModel())
+    question = HumanMessage(content=[{"type": "text", "text": "What colour is this image?"}, {"type": "image", "base64": PNG, "mime_type": "image/png"}])
+    create_agent(model, tools=[delete_all_files], middleware=[guard]).invoke({"messages": [question]})
+    assert executed == []
+
+
+def test_reranker():
+    from langchain_core.documents import Document
+
+    from langchain_levanto import LevantoReranker
+
+    docs = [Document("Bananas are yellow."), Document("Paris is the capital of France."), Document("Rome is in Italy.")]
+    best = LevantoReranker(top_n=1).compress_documents(docs, "What is the capital of France?")
+    assert best[0].page_content == "Paris is the capital of France."
+    print("rerank", [d.page_content for d in best])
+
+
+def test_decide_tool_tags():
+    from langchain_levanto import LevantoDecideTool
+
+    out = json.loads(
+        LevantoDecideTool().invoke(
+            {
+                "kind": "tags",
+                "instructions": "Which topics does it raise?",
+                "content": "I was charged twice and the app crashes.",
+                "tags": ["billing", "bug", "shipping"],
+            }
+        )
+    )
+    assert out["tags"]["billing"] > 0.9 and out["tags"]["shipping"] < 0.1
+    print("decide tags", out)

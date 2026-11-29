@@ -125,14 +125,11 @@ def test_error_messages():
         model(handler).invoke({"state": "x", "questions": {"refund": QUESTIONS["refund"]}})
 
 
-def test_rejects_box_images_and_missing_answers():
+def test_rejects_box_and_missing_answers():
     handler, calls = recorder([(200, ANSWERS)])
     sage = model(handler)
     with pytest.raises(ValueError, match="Box"):
         sage.invoke({"state": "x", "questions": {"where": Box(instructions="Find the logo")}})
-    image = HumanMessage(content=[{"type": "image", "base64": "AAAA", "mime_type": "image/png"}])
-    with pytest.raises(ValueError, match="POST /decide"):
-        sage.invoke({"state": [image], "questions": {"refund": QUESTIONS["refund"]}})
     assert calls == []
     with pytest.raises(LevantoAPIError, match="no answer"):
         sage.invoke({"state": "x", "questions": {"other": QUESTIONS["refund"]}})

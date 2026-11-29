@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -14,6 +15,7 @@ from langchain_core.utils import from_env, secret_from_env
 from pydantic import ConfigDict, Field, JsonValue, SecretStr, field_validator, model_validator
 from typing_extensions import Self, override
 
+from langchain_levanto import _decisions
 from langchain_levanto._version import DEFAULT_BASE_URL, USER_AGENT
 
 _RETRY_STATUS = {429, 502, 503}
@@ -30,7 +32,7 @@ class LevantoAPIError(Exception):
 
 
 class LevantoDecisionModel(BaseDecisionModel):
-    """Levanto Sage: typed answers about text, JSON or chat messages.
+    """Levanto Sage: typed answers about text, JSON, chat messages and images.
 
     Answers `Noul` (yes/no), `Choice` and `Score` questions with full probabilities,
     in about 100–300 ms. Use it directly, or as the `classifier` of LangChain's
@@ -130,11 +132,11 @@ class LevantoDecisionModel(BaseDecisionModel):
 
     @override
     def _classify(self, state: State, questions: dict[str, Question]) -> ClassifierResponse:
-        payload = self._payload(state, questions)
+        endpoint, payload = self._request(state, questions)
         assert self.client is not None  # set by _build_clients
         for attempt in range(self.max_retries + 1):
             try:
-                response = self.client.post(self._endpoint, json=payload, headers=self._headers)
+                response = self.client.post(self._url(endpoint), json=payload, headers=self._headers)
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
                 if attempt == self.max_retries:
                     raise
@@ -143,16 +145,16 @@ class LevantoDecisionModel(BaseDecisionModel):
             if response.status_code in _RETRY_STATUS and attempt < self.max_retries:
                 time.sleep(_backoff(attempt, response))
                 continue
-            return _parse(response, questions)
+            return _parse(response, questions, endpoint)
         raise AssertionError("unreachable")  # pragma: no cover
 
     @override
     async def _aclassify(self, state: State, questions: dict[str, Question]) -> ClassifierResponse:
-        payload = self._payload(state, questions)
+        endpoint, payload = self._request(state, questions)
         assert self.async_client is not None  # set by _build_clients
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self.async_client.post(self._endpoint, json=payload, headers=self._headers)
+                response = await self.async_client.post(self._url(endpoint), json=payload, headers=self._headers)
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
                 if attempt == self.max_retries:
                     raise
@@ -161,12 +163,30 @@ class LevantoDecisionModel(BaseDecisionModel):
             if response.status_code in _RETRY_STATUS and attempt < self.max_retries:
                 await asyncio.sleep(_backoff(attempt, response))
                 continue
-            return _parse(response, questions)
+            return _parse(response, questions, endpoint)
         raise AssertionError("unreachable")  # pragma: no cover
 
-    @property
-    def _endpoint(self) -> str:
-        return f"{self.base_url.rstrip('/')}/v1/systemone"
+    def _url(self, endpoint: str) -> str:
+        return f"{self.base_url.rstrip('/')}{endpoint}"
+
+    def _request(self, state: State, questions: Mapping[str, Question]) -> tuple[str, dict[str, Any]]:
+        """The endpoint and body: images and tool calls go to `/v1/decisions`, the rest to `/v1/systemone`."""
+        body = self._payload(state, questions)
+        if _has_media(body["state"]):
+            if self.grounding is not None:
+                msg = "Levanto grounding works on text only, not with images."
+                raise ValueError(msg)
+            if self.reasoning in ("auto", "on"):
+                warnings.warn("Levanto reasoning works on text only: answering without it.", stacklevel=5)
+            return "/v1/decisions", _decisions.request_body(self.model, state, questions, image=True)
+        if (
+            _decisions.has_tool_calls(state)
+            and self.reasoning in (None, "off")
+            and self.grounding is None
+            and _decisions.fits(questions, image=False)
+        ):
+            return "/v1/decisions", _decisions.request_body(self.model, state, questions, image=False)
+        return "/v1/systemone", body
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -191,12 +211,6 @@ class LevantoDecisionModel(BaseDecisionModel):
             "state": serialize_state(state),
             "questions": body_questions,
         }
-        if _has_media(body):
-            msg = (
-                "Levanto decision models take text, JSON and chat messages. "
-                "For images, call POST /decide: https://docs.levanto.ai/decision-model/quickstart"
-            )
-            raise ValueError(msg)
         options: dict[str, Any] = {}
         if self.reasoning is not None:
             options["reasoning"] = self.reasoning
@@ -265,6 +279,8 @@ def _error(response: httpx.Response) -> LevantoAPIError:
             message = detail
         elif isinstance(detail, list):
             message = "; ".join(str(d.get("msg", d)) if isinstance(d, dict) else str(d) for d in detail)
+        elif isinstance(data.get("error"), dict) and isinstance(data["error"].get("message"), str):
+            message = data["error"]["message"]
         elif isinstance(data.get("message"), str):
             message = data["message"]
         elif isinstance(data.get("title"), str):
@@ -273,10 +289,19 @@ def _error(response: httpx.Response) -> LevantoAPIError:
     return LevantoAPIError(response.status_code, message, code)
 
 
-def _parse(response: httpx.Response, questions: Mapping[str, Question]) -> ClassifierResponse:
+def _parse(
+    response: httpx.Response, questions: Mapping[str, Question], endpoint: str = "/v1/systemone"
+) -> ClassifierResponse:
     if response.status_code >= 400:
         raise _error(response)
     data = response.json()
+    if endpoint == "/v1/decisions":
+        usage = data.get("usage") or {}
+        data = {
+            **data,
+            "answers": _decisions.parse(data, questions),
+            "usage": {"input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens")},
+        }
     raw_answers = data.get("answers") or {}
     answers: dict[str, Any] = {}
     for qid, question in questions.items():
