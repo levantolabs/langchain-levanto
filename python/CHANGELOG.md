@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-29)
 
 - `LevantoDecisionModel` reads images: a state with an image or with tool calls goes to `POST /v1/decisions` instead of raising, so `AutoModeMiddleware` and `ModelRouterMiddleware` work on conversations with images. Text and JSON stay on `/v1/systemone`.
 - `LevantoReranker`: Sage sort as a document compressor.
