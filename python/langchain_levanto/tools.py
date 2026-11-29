@@ -14,12 +14,13 @@ from langchain_core.utils import from_env, secret_from_env
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, model_validator
 from typing_extensions import Self
 
+from langchain_levanto import _http
 from langchain_levanto._version import DEFAULT_BASE_URL, USER_AGENT
 from langchain_levanto.decision_models import _RETRY_STATUS, _backoff, _error
 
 _FIELDS_HELP = (
     "Field name → what to extract. A field is a description string, "
-    '{"type": ..., "definition": ...} with type text, integer, decimal, money, date, time or duration, '
+    '{"type": ..., "definition": ...} with type text, integer, decimal, money, date, time, datetime or duration, '
     'or a one-item list for every mention, e.g. ["a product billed"].'
 )
 
@@ -211,4 +212,133 @@ def summarize(data: dict[str, Any]) -> dict[str, Any]:
     return {"values": data.get("values") or {}, "sources": sources}
 
 
-__all__ = ["LevantoExtractTool"]
+class _DecideInput(BaseModel):
+    kind: Literal["yesno", "choice", "scale", "tags", "sort"] = Field(
+        description="yesno: a probability. choice: one of `options`. scale: a level from `levels`. "
+        "tags: which of `tags` apply. sort: `items` in the order asked."
+    )
+    instructions: str = Field(description="The question, or for sort the order wanted (e.g. 'most urgent first').")
+    content: str | None = Field(default=None, description="The text to judge. Not used by sort.")
+    options: list[str] | None = Field(default=None, description="choice: 2 to 256 options.")
+    levels: list[str] | None = Field(default=None, description="scale: 2 to 26 levels, lowest first.")
+    tags: list[str] | None = Field(default=None, description="tags: 1 to 120 tags.")
+    items: list[str] | None = Field(default=None, description="sort: 2 to 120 items.")
+
+
+class LevantoDecideTool(BaseTool):
+    """Levanto Sage as an agent tool: yes/no, choice, scale, tags and sort.
+
+    ```python
+    from langchain_levanto import LevantoDecideTool
+
+    decide = LevantoDecideTool()
+    decide.invoke({"kind": "tags", "instructions": "Which topics does it raise?",
+                   "content": "I was charged twice and the app crashes.", "tags": ["billing", "bug", "shipping"]})
+    # '{"tags": {"billing": 1.0, "bug": 1.0, "shipping": 0.0}}'
+
+    agent = create_agent(model, tools=[decide])
+    ```
+
+    The tool returns the answer as JSON; the full API response is the tool message's `artifact`.
+    """
+
+    name: str = "levanto_decide"
+    description: str = (
+        "Answer a question about a text with a typed result: yes/no with a probability, one of a few "
+        "options, a level on a scale, which tags apply, or a list sorted as asked."
+    )
+    args_schema: type[BaseModel] = _DecideInput
+
+    model: str = "sage-latest"
+    api_key: SecretStr = Field(default_factory=secret_from_env("LEVANTO_API_KEY", default=""))
+    """Levanto API key. Defaults to the `LEVANTO_API_KEY` environment variable."""
+
+    base_url: str = Field(default_factory=from_env("LEVANTO_BASE_URL", default=DEFAULT_BASE_URL))
+    """Defaults to the `LEVANTO_BASE_URL` environment variable, then `https://api.levanto.ai`."""
+
+    timeout: float = Field(default=30.0, gt=0)
+    max_retries: int = Field(default=2, ge=0)
+    client: httpx.Client | None = Field(default=None, exclude=True, repr=False)
+    async_client: httpx.AsyncClient | None = Field(default=None, exclude=True, repr=False)
+
+    response_format: Literal["content", "content_and_artifact"] = "content_and_artifact"
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @model_validator(mode="after")
+    def _setup(self) -> Self:
+        if not self.api_key.get_secret_value().strip():
+            msg = "Levanto API key is required. Pass `api_key` or set `LEVANTO_API_KEY`."
+            raise ValueError(msg)
+        if self.client is None:
+            self.client = httpx.Client(timeout=self.timeout)
+        if self.async_client is None:
+            self.async_client = httpx.AsyncClient(timeout=self.timeout)
+        return self
+
+    def _run(self, run_manager: CallbackManagerForToolRun | None = None, **args: Any) -> tuple[str, dict[str, Any]]:
+        request = _DecideInput(**args)
+        assert self.client is not None  # set by _setup
+        data = _http.post(self.client, self._url, decide_payload(request), self.api_key, self.max_retries)
+        return json.dumps(decide_answer(request, data), ensure_ascii=False), data
+
+    async def _arun(
+        self, run_manager: AsyncCallbackManagerForToolRun | None = None, **args: Any
+    ) -> tuple[str, dict[str, Any]]:
+        request = _DecideInput(**args)
+        assert self.async_client is not None  # set by _setup
+        data = await _http.apost(self.async_client, self._url, decide_payload(request), self.api_key, self.max_retries)
+        return json.dumps(decide_answer(request, data), ensure_ascii=False), data
+
+    @property
+    def _url(self) -> str:
+        return f"{self.base_url.rstrip('/')}/decide"
+
+
+def _need(values: list[str] | None, name: str, kind: str) -> list[str]:
+    if not values:
+        msg = f"A {kind} question needs `{name}`."
+        raise ValueError(msg)
+    return values
+
+
+def decide_payload(r: _DecideInput) -> dict[str, Any]:
+    """The `POST /decide` body for one tool call."""
+    question: dict[str, Any] = {"kind": r.kind, "id": r.kind, "instructions": r.instructions}
+    if r.kind == "sort":
+        items = _need(r.items, "items", r.kind)
+        content: Any = {"kind": "list", "value": [{"id": str(i), "content": item} for i, item in enumerate(items)]}
+    else:
+        if not r.content:
+            msg = f"A {r.kind} question needs `content`."
+            raise ValueError(msg)
+        content = r.content
+    if r.kind == "choice":
+        question["options"] = [{"option": o} for o in _need(r.options, "options", r.kind)]
+    elif r.kind == "scale":
+        question["levels"] = [{"level": i, "description": d} for i, d in enumerate(_need(r.levels, "levels", r.kind))]
+    elif r.kind == "tags":
+        question["tags"] = [{"id": t} for t in _need(r.tags, "tags", r.kind)]
+    return {"content": content, "question": question}
+
+
+def decide_answer(r: _DecideInput, data: dict[str, Any]) -> dict[str, Any]:
+    """The answer in the words of the request."""
+    result = data.get("result") or {}
+    if r.kind == "yesno":
+        return {"answer": result.get("answer"), "probability": result.get("probability")}
+    if r.kind == "choice":
+        return {"choice": result.get("chosen"), "probability": result.get("probability")}
+    if r.kind == "scale":
+        levels = r.levels or []
+        expectation = result.get("expectation")
+        level = levels[round(expectation)] if isinstance(expectation, (int, float)) and levels else None
+        return {"level": level, "score": expectation, "confidence": result.get("confidence")}
+    if r.kind == "tags":
+        return {"tags": {t.get("id"): round(t.get("probability", 0.0), 4) for t in result.get("tags") or []}}
+    items = r.items or []
+    order = [int(i) for i in result.get("sorted") or [] if str(i).isdigit() and int(i) < len(items)]
+    return {"sorted": [items[i] for i in order], "confidence": result.get("confidence")}
+
+
+__all__ = ["LevantoDecideTool", "LevantoExtractTool"]

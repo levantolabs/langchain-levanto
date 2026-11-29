@@ -9,6 +9,7 @@ import { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { AsyncCaller, type AsyncCallerParams } from '@langchain/core/utils/async_caller';
 import { getEnvironmentVariable } from '@langchain/core/utils/env';
+import * as decisions from './decisions.js';
 import { DEFAULT_BASE_URL, USER_AGENT } from './version.js';
 
 export interface LevantoDecisionModelFields extends AsyncCallerParams {
@@ -40,10 +41,9 @@ export class LevantoAPIError extends Error {
 }
 
 const RETRY_STATUS = new Set([429, 502, 503]);
-const MEDIA_TYPES = new Set(['image', 'image_url', 'file', 'audio', 'video', 'input_image', 'input_file']);
 
 /**
- * Levanto Sage: typed answers about text, JSON or chat messages.
+ * Levanto Sage: typed answers about text, JSON, chat messages and images.
  *
  * Answers `noul` (yes/no), `choice` and `score` questions with full probabilities. Use it
  * directly, or as the `classifier` of LangChain's auto-mode and model-router middleware.
@@ -97,10 +97,11 @@ export class LevantoDecisionModel extends BaseDecisionModel {
   }
 
   async _classify(state: State, questions: Record<string, Question>, config?: Partial<RunnableConfig>): Promise<ClassifierResponse> {
-    const body = JSON.stringify(this.payload(state, questions));
+    const [endpoint, payload] = this.request(state, questions);
+    const body = JSON.stringify(payload);
     return this.caller.callWithOptions({ signal: config?.signal }, async () => {
       const signal = config?.signal ? AbortSignal.any([config.signal, AbortSignal.timeout(this.timeout)]) : AbortSignal.timeout(this.timeout);
-      const response = await this.fetchImpl(`${this.baseUrl}/v1/systemone`, {
+      const response = await this.fetchImpl(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
         body,
@@ -108,8 +109,38 @@ export class LevantoDecisionModel extends BaseDecisionModel {
       });
       const text = await response.text();
       if (!response.ok) throw toError(response.status, text);
-      return toResponse(JSON.parse(text), questions, response.headers.get('x-request-id'));
+      let data = JSON.parse(text);
+      if (endpoint === '/v1/decisions') {
+        const usage = data.usage ?? {};
+        data = {
+          ...data,
+          answers: decisions.parseAnswers(data, questions),
+          usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens },
+        };
+      }
+      return toResponse(data, questions, response.headers.get('x-request-id'));
     });
+  }
+
+  /** The endpoint and body: images and tool calls go to `/v1/decisions`, the rest to `/v1/systemone`. */
+  request(state: State, questions: Record<string, Question>): [string, Record<string, unknown>] {
+    const body = this.payload(state, questions);
+    if (hasMedia(body.state)) {
+      if (this.grounding !== undefined) throw new Error('Levanto grounding works on text only, not with images.');
+      if (this.reasoning === 'auto' || this.reasoning === 'on') {
+        console.warn('Levanto reasoning works on text only: answering without it.');
+      }
+      return ['/v1/decisions', decisions.requestBody(this.model, state, questions, true)];
+    }
+    if (
+      decisions.hasToolCalls(state) &&
+      (this.reasoning === undefined || this.reasoning === 'off') &&
+      this.grounding === undefined &&
+      decisions.fits(questions, false)
+    ) {
+      return ['/v1/decisions', decisions.requestBody(this.model, state, questions, false)];
+    }
+    return ['/v1/systemone', body];
   }
 
   /** The request body for `/v1/systemone`. */
@@ -120,11 +151,6 @@ export class LevantoDecisionModel extends BaseDecisionModel {
       if (questions[id].type === 'box') throw new Error(`Levanto doesn't answer box questions yet (question "${id}").`);
     }
     const body: Record<string, unknown> = { model: this.model, state: serializeState(state), questions };
-    if (hasMedia(body)) {
-      throw new Error(
-        'Levanto decision models take text, JSON and chat messages. For images, call POST /decide: https://docs.levanto.ai/decision-model/quickstart',
-      );
-    }
     const options: Record<string, unknown> = {};
     if (this.reasoning !== undefined) options.reasoning = this.reasoning;
     if (this.grounding !== undefined) options.grounding = this.grounding;
@@ -175,7 +201,7 @@ function hasMedia(value: unknown): boolean {
     const record = value as Record<string, unknown>;
     if (
       typeof record.type === 'string' &&
-      MEDIA_TYPES.has(record.type) &&
+      decisions.MEDIA_TYPES.has(record.type) &&
       ['base64', 'url', 'data', 'file_id', 'image_url', 'source_type'].some(k => k in record)
     ) {
       return true;
@@ -193,7 +219,8 @@ export function toError(status: number, text: string): LevantoAPIError {
     if (typeof data.detail === 'string') message = data.detail;
     else if (Array.isArray(data.detail)) {
       message = data.detail.map(d => (d && typeof d === 'object' && 'msg' in d ? String(d.msg) : String(d))).join('; ');
-    } else if (typeof data.message === 'string') message = data.message;
+    } else if (typeof (data.error as { message?: unknown })?.message === 'string') message = (data.error as { message: string }).message;
+    else if (typeof data.message === 'string') message = data.message;
     else if (typeof data.title === 'string') message = data.title;
     if (typeof data.code === 'string') code = data.code;
   } catch {

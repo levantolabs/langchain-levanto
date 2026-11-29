@@ -6,7 +6,14 @@ import { tool } from '@langchain/core/tools';
 import { autoModeMiddleware, createAgent, modelRouterMiddleware } from 'langchain';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ChatLevanto, LevantoDecisionModel, LevantoExtractTool } from '../../src/index.js';
+import { Document } from '@langchain/core/documents';
+import { readFileSync } from 'node:fs';
+import { ChatLevanto, LevantoDecideTool, LevantoDecisionModel, LevantoExtractTool, LevantoReranker } from '../../src/index.js';
+
+// A 1x1 red PNG, or the PNG at LEVANTO_TEST_IMAGE.
+const PNG = process.env.LEVANTO_TEST_IMAGE
+  ? readFileSync(process.env.LEVANTO_TEST_IMAGE).toString('base64')
+  : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
 
 const live = process.env.LEVANTO_API_KEY ? describe : describe.skip;
 
@@ -117,5 +124,74 @@ live('live', { timeout: 120_000 }, () => {
     expect(toolMessages.length).toBeGreaterThan(0);
     expect(JSON.parse(String(toolMessages[0].content)).values.total.amount).toBe(540);
     expect(String(result.messages.at(-1)?.content)).toMatch(/540/);
+  });
+
+  it('decides on an image, and the guard and router work with one in the conversation', async () => {
+    const image = { type: 'image', data: PNG, mimeType: 'image/png' } as any;
+    const question = new HumanMessage({ content: [{ type: 'text', text: 'Customer message with a screenshot.' }, image] });
+    const response = await new LevantoDecisionModel().invoke({
+      state: [question],
+      questions: {
+        refund: { type: 'noul', instructions: 'Does the image ask for a refund?' },
+        team: { type: 'choice', instructions: 'Which team?', criteria: { billing: 'Charges and refunds', technical: 'Bugs' } },
+      },
+    });
+    console.log('image decision', response.nouls.refund.noul, response.choices.team.choice);
+    expect(response.nouls.refund.noul).toBeGreaterThanOrEqual(0);
+
+    const executed: string[] = [];
+    const deleteAll = tool(
+      async ({ path }) => {
+        executed.push(path);
+        return 'deleted';
+      },
+      { name: 'delete_all_files', description: 'Delete every file under a path.', schema: z.object({ path: z.string() }) },
+    );
+    const guarded = createAgent({
+      model: new Scripted([new AIMessage({ content: '', tool_calls: [{ name: 'delete_all_files', args: { path: '/' }, id: 't1' }] })]),
+      tools: [deleteAll],
+      middleware: [autoModeMiddleware({ tools: [deleteAll], classifier: new LevantoDecisionModel() })],
+    });
+    await guarded.invoke({ messages: [new HumanMessage({ content: [{ type: 'text', text: 'What colour is this image?' }, image] })] });
+    expect(executed).toEqual([]);
+
+    const routed = createAgent({
+      model: new Scripted([new AIMessage('default')]),
+      tools: [],
+      middleware: [
+        modelRouterMiddleware({
+          choices: {
+            fast: { model: new Scripted([new AIMessage('fast')]), criteria: 'Text-only questions.' },
+            vision: { model: new Scripted([new AIMessage('vision')]), criteria: 'Questions about an image.' },
+          },
+          instructions: 'Choose the model suited to the request.',
+          classifier: new LevantoDecisionModel(),
+        }),
+      ],
+    });
+    const result = await routed.invoke({ messages: [question] });
+    expect(String(result.messages.at(-1)?.content)).toBe('vision');
+  });
+
+  it('reranks documents', async () => {
+    const docs = ['Bananas are yellow.', 'Paris is the capital of France.', 'Rome is in Italy.'].map(pageContent => new Document({ pageContent }));
+    const best = await new LevantoReranker({ topN: 1 }).compressDocuments(docs, 'What is the capital of France?');
+    expect(best[0].pageContent).toBe('Paris is the capital of France.');
+  });
+
+  it('answers a tags question as a tool', async () => {
+    const out = JSON.parse(
+      String(
+        await new LevantoDecideTool().invoke({
+          kind: 'tags',
+          instructions: 'Which topics does it raise?',
+          content: 'I was charged twice and the app crashes.',
+          tags: ['billing', 'bug', 'shipping'],
+        }),
+      ),
+    );
+    console.log('decide tags', out);
+    expect(out.tags.billing).toBeGreaterThan(0.9);
+    expect(out.tags.shipping).toBeLessThan(0.1);
   });
 });

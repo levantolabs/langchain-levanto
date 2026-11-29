@@ -10,7 +10,7 @@ It reads your key from `LEVANTO_API_KEY`.
 
 ## Decisions
 
-`LevantoDecisionModel` is a LangChain decision model. It answers yes/no (`Noul`), `Choice` and `Score` questions about text, JSON or chat messages, with full probabilities.
+`LevantoDecisionModel` is a LangChain decision model. It answers yes/no (`Noul`), `Choice` and `Score` questions about text, JSON, chat messages and images, with full probabilities.
 
 ```python
 from langchain_core.decisions import Choice, Noul, Score
@@ -34,7 +34,9 @@ response.choices["team"].choice    # "billing"
 response.scores["urgency"].score   # 1.99, from 0 to 2
 ```
 
-Options: `reasoning` (`"off"`, `"auto"`, `"on"`), `grounding`, `timeout` (15 s by default, 60 s with reasoning), `max_retries`. `Box` questions and images aren't supported; for images, call [`POST /decide`](https://docs.levanto.ai/decision-model/quickstart).
+Options: `reasoning` (`"off"`, `"auto"`, `"on"`), `grounding`, `timeout` (15 s by default, 60 s with reasoning), `max_retries`. `Box` questions aren't supported.
+
+Images go in a message as LangChain image blocks (PNG, JPEG or WebP, base64): `HumanMessage(content=[{"type": "text", "text": "..."}, {"type": "image", "base64": data, "mime_type": "image/png"}])`. Sage reads one image per call, the last one. With an image, a choice takes up to 20 options and a score up to 10 levels; `reasoning` and `grounding` work on text only.
 
 ## Extraction
 
@@ -50,11 +52,40 @@ invoices.extract(invoice_text)["values"]
 # {"vendor": "Nordlicht GmbH", "total": {"amount": 540.0, "currency": "EUR"}, "due_date": "2026-11-21"}
 ```
 
-It's a LangChain tool, so an agent can call it: `create_agent(model, tools=[invoices])`. Without `fields`, the agent picks the fields on each call. A value is `None` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `duration`; a one-item list (`["a product billed"]`) returns every mention.
+It's a LangChain tool, so an agent can call it: `create_agent(model, tools=[invoices])`. Without `fields`, the agent picks the fields on each call. A value is `None` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `datetime`, `duration`; a one-item list (`["a product billed"]`) returns every mention.
+
+## Rerank
+
+```python
+from langchain_core.documents import Document
+from langchain_levanto import LevantoReranker
+
+docs = [Document("Bananas are yellow."), Document("Paris is the capital of France."), Document("Rome is in Italy.")]
+best = LevantoReranker(top_n=1).compress_documents(docs, "What is the capital of France?")
+best[0].page_content  # "Paris is the capital of France."
+```
+
+It sorts 2 to 120 documents per call, keeps `top_n` (3 by default, `None` for all) and sets `metadata["rank"]`. Use it as the `base_compressor` of a `ContextualCompressionRetriever`.
+
+## Decide tool
+
+`LevantoDecideTool` lets an agent ask Sage yes/no, choice, scale, tags and sort questions: `create_agent(model, tools=[LevantoDecideTool()])`.
+
+```python
+from langchain_levanto import LevantoDecideTool
+
+LevantoDecideTool().invoke({
+    "kind": "tags",
+    "instructions": "Which topics does it raise?",
+    "content": "I was charged twice and the app crashes.",
+    "tags": ["billing", "bug", "shipping"],
+})
+# '{"tags": {"billing": 1.0, "bug": 1.0, "shipping": 0.0}}'
+```
 
 ## Guard and route agents
 
-LangChain's agent middleware takes any decision model.
+LangChain's agent middleware (`pip install langchain`) takes any decision model.
 
 ```python
 from langchain.agents import create_agent
@@ -68,7 +99,7 @@ agent = create_agent(
 )
 ```
 
-`ModelRouterMiddleware(choices=..., instructions=..., classifier=LevantoDecisionModel())` picks a model per run.
+`ModelRouterMiddleware(choices=..., instructions=..., classifier=LevantoDecisionModel())` picks a model per run. Both work on conversations with images and tool calls.
 
 ## LLMs
 
