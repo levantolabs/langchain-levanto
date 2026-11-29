@@ -143,8 +143,9 @@ def _message_items(message: dict[str, Any]) -> list[dict[str, Any]]:
     if role == "assistant":
         items: list[dict[str, Any]] = []
         text = _text(content)
-        if text:
-            items.append({"role": "assistant", "content": [{"type": "input_text", "text": text}]})
+        if text.strip():
+            # Assistant turns take output_text; input_text is a 400 here.
+            items.append({"role": "assistant", "content": [{"type": "output_text", "text": text}]})
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}
             items.append(

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (2026-11-29)
+
+- Fix: assistant text in a conversation is sent to `/v1/decisions` as `output_text`. 0.3.0 sent `input_text`, which the API rejects, so the guard and router middleware failed whenever the agent wrote text next to a tool call. Whitespace-only assistant text is skipped.
+
 ## 0.3.0 (2026-11-29)
 
 - `LevantoDecisionModel` reads images: a state with an image or with tool calls goes to `POST /v1/decisions` instead of raising, so `AutoModeMiddleware` and `ModelRouterMiddleware` work on conversations with images. Text and JSON stay on `/v1/systemone`.

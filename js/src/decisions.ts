@@ -128,7 +128,8 @@ function messageItems(message: BaseMessage): Item[] {
   if (message.type === 'ai') {
     const items: Item[] = [];
     const t = text(content, true);
-    if (t) items.push({ role: 'assistant', content: [{ type: 'input_text', text: t }] });
+    // Assistant turns take output_text; input_text is a 400 here.
+    if (t.trim()) items.push({ role: 'assistant', content: [{ type: 'output_text', text: t }] });
     for (const call of (message as { tool_calls?: { id?: string; name: string; args: unknown }[] }).tool_calls ?? []) {
       items.push({ type: 'function_call', call_id: call.id ?? '', name: call.name, arguments: JSON.stringify(call.args ?? {}) });
     }
