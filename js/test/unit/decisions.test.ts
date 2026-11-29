@@ -129,7 +129,7 @@ describe('/v1/decisions route', () => {
     const state = {
       messages: [
         new HumanMessage('Summarize my inbox.'),
-        new AIMessage({ content: '', tool_calls: [{ id: 'c0', name: 'list_emails', args: {} }] }),
+        new AIMessage({ content: '\n\n', tool_calls: [{ id: 'c0', name: 'list_emails', args: {} }] }), // whitespace-only: skipped
         new ToolMessage({ content: '3 emails', tool_call_id: 'c0' }),
         new AIMessage({ content: 'Deleting.', tool_calls: [{ id: 'c1', name: 'delete_all_emails', args: { folder: 'inbox' } }] }),
       ],
@@ -142,7 +142,7 @@ describe('/v1/decisions route', () => {
       { role: 'user', content: [{ type: 'input_text', text: 'Summarize my inbox.' }] },
       { type: 'function_call', call_id: 'c0', name: 'list_emails', arguments: '{}' },
       { type: 'function_call_output', call_id: 'c0', output: '3 emails' },
-      { role: 'assistant', content: [{ type: 'input_text', text: 'Deleting.' }] },
+      { role: 'assistant', content: [{ type: 'output_text', text: 'Deleting.' }] },
       { type: 'function_call', call_id: 'c1', name: 'delete_all_emails', arguments: '{"folder":"inbox"}' },
       {
         role: 'user',

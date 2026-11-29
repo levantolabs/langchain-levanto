@@ -111,7 +111,7 @@ def test_tool_calls_go_to_decisions_as_conversation_items():
     state = {
         "messages": [
             HumanMessage("Summarize my inbox."),
-            AIMessage("", tool_calls=[{"id": "c0", "name": "list_emails", "args": {}}]),
+            AIMessage("\n\n", tool_calls=[{"id": "c0", "name": "list_emails", "args": {}}]),  # whitespace-only: skipped
             ToolMessage("3 emails", tool_call_id="c0"),
             AIMessage("Deleting.", tool_calls=[{"id": "c1", "name": "delete_all_emails", "args": {"folder": "inbox"}}]),
         ],
@@ -124,7 +124,7 @@ def test_tool_calls_go_to_decisions_as_conversation_items():
         {"role": "user", "content": [{"type": "input_text", "text": "Summarize my inbox."}]},
         {"type": "function_call", "call_id": "c0", "name": "list_emails", "arguments": "{}"},
         {"type": "function_call_output", "call_id": "c0", "output": "3 emails"},
-        {"role": "assistant", "content": [{"type": "input_text", "text": "Deleting."}]},
+        {"role": "assistant", "content": [{"type": "output_text", "text": "Deleting."}]},
         {"type": "function_call", "call_id": "c1", "name": "delete_all_emails", "arguments": '{"folder": "inbox"}'},
         {
             "role": "user",
