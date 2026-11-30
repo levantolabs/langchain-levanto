@@ -226,3 +226,36 @@ def test_decide_tool_tags():
     )
     assert out["tags"]["billing"] > 0.9 and out["tags"]["shipping"] < 0.1
     print("decide tags", out)
+
+
+def test_decide_batch():
+    from langchain_levanto import LevantoDecideTool
+
+    data = LevantoDecideTool().decide_batch(
+        [
+            {
+                "content": "I was charged twice and the app crashes when I open settings.",
+                "questions": [
+                    {"kind": "yesno", "id": "refund", "instructions": "Is the customer asking for money back?"},
+                    {"kind": "choice", "id": "team", "instructions": "Which team should handle this?", "options": ["billing", "shipping"]},
+                    {"kind": "scale", "id": "urgency", "instructions": "How urgent is this?", "levels": ["low", "medium", "high"]},
+                    {"kind": "tags", "id": "topics", "tags": ["billing", "bug", "shipping"]},
+                ],
+            },
+            {
+                "items": ["Typo on the pricing page", "Database is down for all customers"],
+                "questions": [{"kind": "sort", "instructions": "Most urgent first"}],
+            },
+            {"image": f"data:image/png;base64,{PNG}", "questions": [{"kind": "yesno", "instructions": "Is the image red?"}]},
+        ]
+    )
+    answers = [[a["result"]["result"] if a["ok"] else a["error"] for a in r["answers"]] for r in data["results"]]
+    print("decide batch", json.dumps(answers), data["meta"]["question_count"])
+    ticket, ranked, image = answers
+    assert ticket[0]["answer"] == "yes"
+    assert ticket[1]["chosen"] == "billing"
+    assert ticket[2]["expectation"] > 1
+    assert {t["id"]: t["applies"] for t in ticket[3]["tags"]} == {"billing": True, "bug": True, "shipping": False}
+    assert ranked[0]["sorted"] == ["1", "0"]
+    assert image[0]["answer"] == "yes"
+    assert data["meta"]["question_count"] == 6

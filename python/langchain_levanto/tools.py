@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 import httpx
@@ -269,6 +270,12 @@ class LevantoDecideTool(BaseTool):
                    "content": "I was charged twice and the app crashes.", "tags": ["billing", "bug", "shipping"]})
     # '{"tags": {"billing": 1.0, "bug": 1.0, "shipping": 0.0}}'
 
+    decide.decide_batch([
+        {"content": ticket, "questions": [{"kind": "yesno", "id": "refund", "instructions": "Asking for money back?"}]},
+        {"items": ["Typo on the pricing page", "Database down"], "questions": [{"kind": "sort", "instructions": "Most urgent first"}]},
+    ])["results"][0]["answers"][0]["result"]["result"]
+    # {"answer": "yes", "probability": 0.98}
+
     agent = create_agent(model, tools=[decide])
     ```
 
@@ -323,9 +330,40 @@ class LevantoDecideTool(BaseTool):
         data = await _http.apost(self.async_client, self._url, decide_payload(request), self.api_key, self.max_retries)
         return json.dumps(decide_answer(request, data), ensure_ascii=False), data
 
+    def decide_batch(
+        self, requests: Sequence[Mapping[str, Any]], reasoning: Literal["off", "auto", "on"] | None = None
+    ) -> dict[str, Any]:
+        """Call `POST /decide/batch`: many decisions in one request.
+
+        Each item of `requests` is a group: `content` (text), `image` (a PNG, JPEG or WebP `data:` URI,
+        with optional `content` text) or, for sort, the `items` to order; and its `questions`. A question
+        takes the tool's fields (`kind`, `instructions`, `options`, `levels`, `tags`) plus an optional `id`
+        (default `q1`, `q2`, ...) and, except for sort and images, `grounding`. A group's content counts
+        once for all its questions.
+
+        Returns `results`, one per group in order, each with `answers` in question order (`ok`, then
+        `result` or `error`), and `meta`. Sort answers list item positions as strings (`"0"` is the first).
+        """
+        assert self.client is not None  # set by _setup
+        return _http.post(
+            self.client, self._batch_url, decide_batch_payload(requests, reasoning), self.api_key, self.max_retries
+        )
+
+    async def adecide_batch(
+        self, requests: Sequence[Mapping[str, Any]], reasoning: Literal["off", "auto", "on"] | None = None
+    ) -> dict[str, Any]:
+        """Async `decide_batch`."""
+        assert self.async_client is not None  # set by _setup
+        payload = decide_batch_payload(requests, reasoning)
+        return await _http.apost(self.async_client, self._batch_url, payload, self.api_key, self.max_retries)
+
     @property
     def _url(self) -> str:
         return f"{self.base_url.rstrip('/')}/decide"
+
+    @property
+    def _batch_url(self) -> str:
+        return f"{self._url}/batch"
 
 
 def _need(values: list[str] | None, name: str, kind: str) -> list[str]:
@@ -335,24 +373,124 @@ def _need(values: list[str] | None, name: str, kind: str) -> list[str]:
     return values
 
 
-def decide_payload(r: _DecideInput) -> dict[str, Any]:
-    """The `POST /decide` body for one tool call."""
-    question: dict[str, Any] = {"kind": r.kind, "id": r.kind, "instructions": r.instructions}
-    if r.kind == "sort":
-        items = _need(r.items, "items", r.kind)
-        content: Any = {"kind": "list", "value": [{"id": str(i), "content": item} for i, item in enumerate(items)]}
-    else:
-        if not r.content:
-            msg = f"A {r.kind} question needs `content`."
-            raise ValueError(msg)
-        content = r.content
+def _question(r: _DecideInput | _BatchQuestion, qid: str) -> dict[str, Any]:
+    question: dict[str, Any] = {"kind": r.kind, "id": qid}
+    if r.instructions is not None:
+        question["instructions"] = r.instructions
     if r.kind == "choice":
         question["options"] = [{"option": o} for o in _need(r.options, "options", r.kind)]
     elif r.kind == "scale":
         question["levels"] = [{"level": i, "description": d} for i, d in enumerate(_need(r.levels, "levels", r.kind))]
     elif r.kind == "tags":
         question["tags"] = [{"id": t} for t in _need(r.tags, "tags", r.kind)]
-    return {"content": content, "question": question}
+    return question
+
+
+def _list(items: list[str]) -> dict[str, Any]:
+    return {"kind": "list", "value": [{"id": str(i), "content": item} for i, item in enumerate(items)]}
+
+
+def decide_payload(r: _DecideInput) -> dict[str, Any]:
+    """The `POST /decide` body for one tool call."""
+    if r.kind == "sort":
+        content: Any = _list(_need(r.items, "items", r.kind))
+    else:
+        if not r.content:
+            msg = f"A {r.kind} question needs `content`."
+            raise ValueError(msg)
+        content = r.content
+    return {"content": content, "question": _question(r, r.kind)}
+
+
+class _BatchQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["yesno", "choice", "scale", "tags", "sort"]
+    id: str | None = None
+    instructions: str | None = None
+    options: list[str] | None = None
+    levels: list[str] | None = None
+    tags: list[str] | None = None
+    grounding: dict[str, JsonValue] | None = None
+
+
+class _BatchGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str | None = None
+    image: str | None = None
+    items: list[str] | None = None
+    questions: list[_BatchQuestion] = Field(min_length=1)
+
+
+_IMAGE_URIS = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+MAX_CHOICES_WITH_IMAGE = 20
+
+
+def decide_batch_payload(
+    requests: Sequence[Mapping[str, Any]], reasoning: Literal["off", "auto", "on"] | None = None
+) -> dict[str, Any]:
+    """The `POST /decide/batch` body: one group per item of `requests`."""
+    if isinstance(requests, (str, Mapping)) or not isinstance(requests, Sequence) or not requests:
+        msg = "requests must be a list of groups, each with its content and questions."
+        raise ValueError(msg)
+    if reasoning not in (None, "off", "auto", "on"):
+        msg = "reasoning must be off, auto or on."
+        raise ValueError(msg)
+    body: dict[str, Any] = {"requests": [_group(_BatchGroup.model_validate(g), i) for i, g in enumerate(requests)]}
+    if reasoning is not None:
+        body["reasoning"] = reasoning
+    return body
+
+
+def _group(g: _BatchGroup, i: int) -> dict[str, Any]:
+    at = f"requests[{i}]"
+    sort = sum(q.kind == "sort" for q in g.questions)
+    if sort:
+        if sort < len(g.questions):
+            msg = f"{at}: a sort group takes only sort questions; put the others in their own group."
+            raise ValueError(msg)
+        if g.content is not None or g.image is not None:
+            msg = f"{at}: sort orders `items`; put any context in the instructions, not in content or image."
+            raise ValueError(msg)
+        content: Any = _list(_need(g.items, "items", "sort"))
+    else:
+        if g.items is not None:
+            msg = f"{at}: `items` are for sort questions; give `content` or `image` for the others."
+            raise ValueError(msg)
+        if g.image is not None:
+            if not g.image.startswith(_IMAGE_URIS):
+                msg = f"{at}: `image` must be a PNG, JPEG or WebP `data:` URI (base64)."
+                raise ValueError(msg)
+            content = {"kind": "image", "media": g.image}
+            if g.content:
+                content["text"] = g.content
+        elif g.content and g.content.strip():
+            content = g.content
+        else:
+            msg = f"{at}: give the text as `content`, or an `image`."
+            raise ValueError(msg)
+    questions: list[dict[str, Any]] = []
+    for j, q in enumerate(g.questions):
+        where = f"{at}.questions[{j}]"
+        qid = q.id if q.id and q.id.strip() else f"q{j + 1}"
+        if any(seen["id"] == qid for seen in questions):
+            msg = f"{where}: id {qid!r} is used twice in this group."
+            raise ValueError(msg)
+        if q.kind != "tags" and not (q.instructions or "").strip():
+            msg = f"{where}: a {q.kind} question needs `instructions`."
+            raise ValueError(msg)
+        if g.image is not None and q.kind == "choice" and len(q.options or []) > MAX_CHOICES_WITH_IMAGE:
+            msg = f"{where}: with an image, choice takes up to {MAX_CHOICES_WITH_IMAGE} options."
+            raise ValueError(msg)
+        question = _question(q, qid)
+        if q.grounding is not None:
+            if q.kind == "sort" or g.image is not None:
+                msg = f"{where}: `grounding` doesn't work with sort or images."
+                raise ValueError(msg)
+            question["grounding"] = q.grounding
+        questions.append(question)
+    return {"content": content, "questions": questions}
 
 
 def decide_answer(r: _DecideInput, data: dict[str, Any]) -> dict[str, Any]:

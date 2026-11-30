@@ -124,3 +124,110 @@ def test_decide_tool_says_what_is_missing():
     with pytest.raises(ValueError, match="needs `content`"):
         tool.invoke({"kind": "yesno", "instructions": "Refund?"})
     assert calls == []
+
+
+PNG_URI = "data:image/png;base64,iVBORw0KGgo="
+BATCH = {
+    "results": [
+        {
+            "answers": [
+                {"ok": True, "result": {"id": "refund", "kind": "yesno", "result": {"answer": "yes", "probability": 0.82}}},
+                {"ok": False, "result": None, "error": "failed"},
+            ]
+        },
+        {"answers": [{"ok": True, "result": {"id": "q1", "kind": "sort", "result": {"sorted": ["1", "0"]}}}]},
+    ],
+    "meta": {"request_count": 2, "question_count": 3},
+}
+
+
+def test_decide_batch_sends_every_kind_in_one_request():
+    kwargs, calls = mock((200, BATCH))
+    data = LevantoDecideTool(**kwargs).decide_batch(
+        [
+            {
+                "content": "Charged twice, app crashes.",
+                "questions": [
+                    {"kind": "yesno", "id": "refund", "instructions": "Refund?"},
+                    {"kind": "choice", "instructions": "Team?", "options": ["billing", "tech"]},
+                    {"kind": "scale", "instructions": "Urgency?", "levels": ["low", "high"]},
+                    {"kind": "tags", "tags": ["billing", "bug"], "grounding": {"trigger": "never"}},
+                ],
+            },
+            {"items": ["Typo", "Site down"], "questions": [{"kind": "sort", "instructions": "Most urgent first"}]},
+            {"image": PNG_URI, "content": "Screenshot from a ticket.", "questions": [{"kind": "yesno", "instructions": "An error?"}]},
+        ],
+        reasoning="auto",
+    )
+    assert str(calls[0].url) == "https://api.levanto.ai/decide/batch"
+    assert json.loads(calls[0].content) == {
+        "requests": [
+            {
+                "content": "Charged twice, app crashes.",
+                "questions": [
+                    {"kind": "yesno", "id": "refund", "instructions": "Refund?"},
+                    {"kind": "choice", "id": "q2", "instructions": "Team?", "options": [{"option": "billing"}, {"option": "tech"}]},
+                    {
+                        "kind": "scale",
+                        "id": "q3",
+                        "instructions": "Urgency?",
+                        "levels": [{"level": 0, "description": "low"}, {"level": 1, "description": "high"}],
+                    },
+                    {"kind": "tags", "id": "q4", "tags": [{"id": "billing"}, {"id": "bug"}], "grounding": {"trigger": "never"}},
+                ],
+            },
+            {
+                "content": {"kind": "list", "value": [{"id": "0", "content": "Typo"}, {"id": "1", "content": "Site down"}]},
+                "questions": [{"kind": "sort", "id": "q1", "instructions": "Most urgent first"}],
+            },
+            {
+                "content": {"kind": "image", "media": PNG_URI, "text": "Screenshot from a ticket."},
+                "questions": [{"kind": "yesno", "id": "q1", "instructions": "An error?"}],
+            },
+        ],
+        "reasoning": "auto",
+    }
+    assert data["results"][0]["answers"][0]["result"]["result"]["probability"] == 0.82
+    assert data["results"][0]["answers"][1]["ok"] is False
+
+
+async def test_async_decide_batch_retries():
+    kwargs, calls = mock((503, {"detail": "busy"}), (200, BATCH))
+    data = await LevantoDecideTool(**kwargs).adecide_batch([{"content": "x", "questions": [{"kind": "yesno", "instructions": "?"}]}])
+    assert len(calls) == 2
+    assert "reasoning" not in json.loads(calls[1].content)
+    assert data["meta"]["request_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("requests", "match"),
+    [
+        ([], "list of groups"),
+        ({"content": "x", "questions": []}, "list of groups"),
+        ([{"content": "x", "questions": []}], "at least 1"),
+        ([{"content": "x", "questions": [{"kind": "yesno", "instructions": "?", "extra": 1}]}], "extra"),
+        ([{"questions": [{"kind": "yesno", "instructions": "?"}]}], "requests\\[0\\]: give the text"),
+        ([{"content": "x", "questions": [{"kind": "yesno"}]}], "needs `instructions`"),
+        ([{"content": "x", "questions": [{"kind": "choice", "instructions": "?"}]}], "needs `options`"),
+        ([{"content": "x", "questions": [{"kind": "yesno", "id": "a", "instructions": "?"}] * 2}], "used twice"),
+        ([{"items": ["a", "b"], "questions": [{"kind": "sort", "instructions": "?"}, {"kind": "yesno", "instructions": "?"}]}], "only sort"),
+        ([{"content": "x", "items": ["a", "b"], "questions": [{"kind": "sort", "instructions": "?"}]}], "not in content"),
+        ([{"content": "x", "items": ["a", "b"], "questions": [{"kind": "yesno", "instructions": "?"}]}], "`items` are for sort"),
+        ([{"items": ["a", "b"], "questions": [{"kind": "sort", "instructions": "?", "grounding": {}}]}], "`grounding` doesn't"),
+        ([{"image": "https://x/y.png", "questions": [{"kind": "yesno", "instructions": "?"}]}], "data:"),
+        ([{"image": PNG_URI, "questions": [{"kind": "yesno", "instructions": "?", "grounding": {}}]}], "`grounding` doesn't"),
+        ([{"image": PNG_URI, "questions": [{"kind": "choice", "instructions": "?", "options": list("abcdefghijklmnopqrstu")}]}], "up to 20"),
+    ],
+)
+def test_decide_batch_says_what_is_wrong(requests, match):
+    kwargs, calls = mock((200, BATCH))
+    with pytest.raises(ValueError, match=match):
+        LevantoDecideTool(**kwargs).decide_batch(requests)
+    assert calls == []
+
+
+def test_decide_batch_rejects_unknown_reasoning():
+    kwargs, calls = mock((200, BATCH))
+    with pytest.raises(ValueError, match="off, auto or on"):
+        LevantoDecideTool(**kwargs).decide_batch([{"content": "x", "questions": [{"kind": "yesno", "instructions": "?"}]}], "max")  # type: ignore[arg-type]
+    assert calls == []

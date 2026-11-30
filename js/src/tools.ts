@@ -217,6 +217,11 @@ export interface LevantoDecideToolFields extends ToolParams, AsyncCallerParams {
  * const decide = new LevantoDecideTool();
  * await decide.invoke({ kind: 'tags', instructions: 'Which topics does it raise?', content: 'I was charged twice and the app crashes.', tags: ['billing', 'bug', 'shipping'] });
  * // '{"tags":{"billing":1,"bug":1,"shipping":0}}'
+ * const batch = await decide.decideBatch([
+ *   { content: ticket, questions: [{ kind: 'yesno', id: 'refund', instructions: 'Asking for money back?' }] },
+ *   { items: ['Typo on the pricing page', 'Database down'], questions: [{ kind: 'sort', instructions: 'Most urgent first' }] },
+ * ]);
+ * batch.results[0].answers[0].result?.result; // { answer: 'yes', probability: 0.98 }
  * const agent = createAgent({ model, tools: [decide] });
  * ```
  */
@@ -250,6 +255,24 @@ export class LevantoDecideTool extends StructuredTool {
     Object.defineProperty(this, 'http', { value: http, enumerable: false });
   }
 
+  /**
+   * Calls `POST /decide/batch`: many decisions in one request.
+   *
+   * Each group has `content` (text), `image` (a PNG, JPEG or WebP `data:` URI, with optional `content`
+   * text) or, for sort, the `items` to order; and its `questions`. A question takes the tool's fields
+   * plus an optional `id` (default `q1`, `q2`, ...) and, except for sort and images, `grounding`. A
+   * group's content counts once for all its questions.
+   *
+   * Returns `results`, one per group in order, each with `answers` in question order (`ok`, then
+   * `result` or `error`), and `meta`. Sort answers list item positions as strings (`'0'` is the first).
+   */
+  async decideBatch(
+    requests: DecideBatchGroup[],
+    options: { reasoning?: 'off' | 'auto' | 'on'; signal?: AbortSignal } = {},
+  ): Promise<DecideBatchResponse> {
+    return postJson(this.http, '/decide/batch', decideBatchPayload(requests, options.reasoning), options.signal);
+  }
+
   protected async _call(input: DecideInput, _runManager?: CallbackManagerForToolRun, config?: ToolRunnableConfig): Promise<[string, any]> {
     const data = await postJson(this.http, '/decide', decidePayload(input), config?.signal);
     return [JSON.stringify(decideAnswer(input, data)), data];
@@ -261,20 +284,121 @@ function need(values: string[] | undefined, name: string, kind: string): string[
   return values;
 }
 
+function question(r: Omit<DecideBatchQuestion, 'id' | 'grounding'>, id: string): Record<string, unknown> {
+  const q: Record<string, unknown> = { kind: r.kind, id };
+  if (r.instructions !== undefined) q.instructions = r.instructions;
+  if (r.kind === 'choice') q.options = need(r.options, 'options', r.kind).map(option => ({ option }));
+  if (r.kind === 'scale') q.levels = need(r.levels, 'levels', r.kind).map((description, level) => ({ level, description }));
+  if (r.kind === 'tags') q.tags = need(r.tags, 'tags', r.kind).map(id => ({ id }));
+  return q;
+}
+
+const listContent = (items: string[]) => ({ kind: 'list', value: items.map((item, i) => ({ id: String(i), content: item })) });
+
 /** The `POST /decide` body for one tool call. */
 export function decidePayload(r: DecideInput): Record<string, unknown> {
-  const question: Record<string, unknown> = { kind: r.kind, id: r.kind, instructions: r.instructions };
   let content: unknown;
   if (r.kind === 'sort') {
-    content = { kind: 'list', value: need(r.items, 'items', r.kind).map((item, i) => ({ id: String(i), content: item })) };
+    content = listContent(need(r.items, 'items', r.kind));
   } else {
     if (!r.content) throw new Error(`A ${r.kind} question needs \`content\`.`);
     content = r.content;
   }
-  if (r.kind === 'choice') question.options = need(r.options, 'options', r.kind).map(option => ({ option }));
-  if (r.kind === 'scale') question.levels = need(r.levels, 'levels', r.kind).map((description, level) => ({ level, description }));
-  if (r.kind === 'tags') question.tags = need(r.tags, 'tags', r.kind).map(id => ({ id }));
-  return { content, question };
+  return { content, question: question(r, r.kind) };
+}
+
+/** A question in a `decideBatch` group: the tool's fields plus an optional `id`. */
+export interface DecideBatchQuestion {
+  kind: DecideInput['kind'];
+  /** Your name for the answer. Defaults to `q1`, `q2`, ... */
+  id?: string;
+  /** Required, except for tags. */
+  instructions?: string;
+  options?: string[];
+  levels?: string[];
+  tags?: string[];
+  grounding?: Record<string, unknown>;
+}
+
+/** A `decideBatch` group: one content (text, image or sort items) and its questions. */
+export interface DecideBatchGroup {
+  content?: string;
+  /** A PNG, JPEG or WebP `data:` URI. `content`, if set, goes with it as text. */
+  image?: string;
+  /** For sort: the things to order. */
+  items?: string[];
+  questions: DecideBatchQuestion[];
+}
+
+/** The `/decide/batch` response: `results` follows the groups, `answers` each group's questions. */
+export interface DecideBatchResponse {
+  results: Array<{
+    answers: Array<{
+      ok: boolean;
+      result?: { id: string; kind: DecideInput['kind']; result: Record<string, any>; meta?: Record<string, unknown> } | null;
+      error?: string | null;
+    }>;
+  }>;
+  meta: Record<string, any>;
+}
+
+const KINDS = ['yesno', 'choice', 'scale', 'tags', 'sort'];
+const GROUP_KEYS = new Set(['content', 'image', 'items', 'questions']);
+const QUESTION_KEYS = new Set(['kind', 'id', 'instructions', 'options', 'levels', 'tags', 'grounding']);
+const IMAGE_URI = /^data:image\/(png|jpeg|webp);base64,/;
+const MAX_CHOICES_WITH_IMAGE = 20;
+
+/** The `POST /decide/batch` body: one group per item of `requests`. */
+export function decideBatchPayload(requests: DecideBatchGroup[], reasoning?: 'off' | 'auto' | 'on'): Record<string, unknown> {
+  if (!Array.isArray(requests) || requests.length === 0) throw new Error('requests must be a list of groups, each with its content and questions.');
+  if (reasoning !== undefined && !['off', 'auto', 'on'].includes(reasoning)) throw new Error('reasoning must be off, auto or on.');
+  const body: Record<string, unknown> = { requests: requests.map(group) };
+  if (reasoning !== undefined) body.reasoning = reasoning;
+  return body;
+}
+
+function group(g: DecideBatchGroup, i: number): Record<string, unknown> {
+  const at = `requests[${i}]`;
+  const extra = Object.keys(g ?? {}).filter((k) => !GROUP_KEYS.has(k));
+  if (extra.length) throw new Error(`${at}: unknown field ${extra[0]}.`);
+  if (!Array.isArray(g.questions) || g.questions.length === 0) throw new Error(`${at} needs at least 1 question.`);
+  const sorts = g.questions.filter((q) => q?.kind === 'sort').length;
+  let content: unknown;
+  if (sorts) {
+    if (sorts < g.questions.length) throw new Error(`${at}: a sort group takes only sort questions; put the others in their own group.`);
+    if (g.content !== undefined || g.image !== undefined) throw new Error(`${at}: sort orders \`items\`; put any context in the instructions, not in content or image.`);
+    content = listContent(need(g.items, 'items', 'sort'));
+  } else if (g.items !== undefined) {
+    throw new Error(`${at}: \`items\` are for sort questions; give \`content\` or \`image\` for the others.`);
+  } else if (g.image !== undefined) {
+    if (typeof g.image !== 'string' || !IMAGE_URI.test(g.image)) throw new Error(`${at}: \`image\` must be a PNG, JPEG or WebP \`data:\` URI (base64).`);
+    content = g.content ? { kind: 'image', media: g.image, text: g.content } : { kind: 'image', media: g.image };
+  } else if (typeof g.content === 'string' && g.content.trim()) {
+    content = g.content;
+  } else {
+    throw new Error(`${at}: give the text as \`content\`, or an \`image\`.`);
+  }
+  const ids = new Set<string>();
+  const questions = g.questions.map((q, j) => {
+    const where = `${at}.questions[${j}]`;
+    const extraQ = Object.keys(q ?? {}).filter((k) => !QUESTION_KEYS.has(k));
+    if (extraQ.length) throw new Error(`${where}: unknown field ${extraQ[0]}.`);
+    if (!KINDS.includes(q?.kind)) throw new Error(`${where}: kind must be one of ${KINDS.join(', ')}.`);
+    const id = typeof q.id === 'string' && q.id.trim() ? q.id : `q${j + 1}`;
+    if (ids.has(id)) throw new Error(`${where}: id '${id}' is used twice in this group.`);
+    ids.add(id);
+    if (q.kind !== 'tags' && !q.instructions?.trim()) throw new Error(`${where}: a ${q.kind} question needs \`instructions\`.`);
+    if (g.image !== undefined && q.kind === 'choice' && (q.options?.length ?? 0) > MAX_CHOICES_WITH_IMAGE) {
+      throw new Error(`${where}: with an image, choice takes up to ${MAX_CHOICES_WITH_IMAGE} options.`);
+    }
+    const out = question(q, id);
+    if (q.grounding !== undefined) {
+      if (q.kind === 'sort' || g.image !== undefined) throw new Error(`${where}: \`grounding\` doesn't work with sort or images.`);
+      out.grounding = q.grounding;
+    }
+    return out;
+  });
+  return { content, questions };
 }
 
 /** The answer in the words of the request. */

@@ -2,6 +2,7 @@
 
 ## 0.4.0 (2026-11-30)
 
+- `LevantoDecideTool.decide_batch` (and `adecide_batch`): many decisions in one `POST /decide/batch` request. Each group has one content (text, an image, or items to sort) and its questions, of any kind. Returns one result per group, in order.
 - `LevantoExtractTool.extract_batch` (and `aextract_batch`): the same fields from up to 64 documents in one `POST /v1/extract/batch` request, instead of one request per document. Returns one result per document, in order.
 
 ## 0.3.1 (2026-11-29)

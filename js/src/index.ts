@@ -9,6 +9,9 @@ export { LevantoReranker, type LevantoRerankerFields } from './rerankers.js';
 export {
   LevantoDecideTool,
   LevantoExtractTool,
+  type DecideBatchGroup,
+  type DecideBatchQuestion,
+  type DecideBatchResponse,
   type DecideInput,
   type ExtractField,
   type ExtractBatchResponse,

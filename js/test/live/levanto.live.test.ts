@@ -202,4 +202,29 @@ live('live', { timeout: 120_000 }, () => {
     expect(out.tags.billing).toBeGreaterThan(0.9);
     expect(out.tags.shipping).toBeLessThan(0.1);
   });
+
+  it('answers every kind of question, an image included, in one batch call', async () => {
+    const data = await new LevantoDecideTool().decideBatch([
+      {
+        content: 'I was charged twice and the app crashes when I open settings.',
+        questions: [
+          { kind: 'yesno', id: 'refund', instructions: 'Is the customer asking for money back?' },
+          { kind: 'choice', id: 'team', instructions: 'Which team should handle this?', options: ['billing', 'shipping'] },
+          { kind: 'scale', id: 'urgency', instructions: 'How urgent is this?', levels: ['low', 'medium', 'high'] },
+          { kind: 'tags', id: 'topics', tags: ['billing', 'bug', 'shipping'] },
+        ],
+      },
+      { items: ['Typo on the pricing page', 'Database is down for all customers'], questions: [{ kind: 'sort', instructions: 'Most urgent first' }] },
+      { image: `data:image/png;base64,${PNG}`, questions: [{ kind: 'yesno', instructions: 'Is the image red?' }] },
+    ]);
+    const [ticket, ranked, image] = data.results.map((r) => r.answers.map((a) => (a.ok ? a.result?.result : a.error) as any));
+    console.log('decide batch', JSON.stringify([ticket, ranked, image]), data.meta.question_count);
+    expect(ticket[0].answer).toBe('yes');
+    expect(ticket[1].chosen).toBe('billing');
+    expect(ticket[2].expectation).toBeGreaterThan(1);
+    expect(Object.fromEntries(ticket[3].tags.map((t: any) => [t.id, t.applies]))).toEqual({ billing: true, bug: true, shipping: false });
+    expect(ranked[0].sorted).toEqual(['1', '0']);
+    expect(image[0].answer).toBe('yes');
+    expect(data.meta.question_count).toBe(6);
+  });
 });

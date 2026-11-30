@@ -78,6 +78,13 @@ await new LevantoDecideTool().invoke({
   tags: ['billing', 'bug', 'shipping'],
 });
 // '{"tags":{"billing":1,"bug":1,"shipping":0}}'
+
+// Many decisions in one request: per group, a content (text, image or items to sort) and its questions.
+const batch = await new LevantoDecideTool().decideBatch([
+  { content: ticket, questions: [{ kind: 'yesno', id: 'refund', instructions: 'Asking for money back?' }] },
+  { items: ['Typo on the pricing page', 'Database down'], questions: [{ kind: 'sort', instructions: 'Most urgent first' }] },
+]);
+batch.results[0].answers[0].result?.result; // { answer: 'yes', probability: 0.98 }
 ```
 
 ## Guard and route agents
