@@ -44,6 +44,9 @@ const invoices = new LevantoExtractTool({
 });
 (await invoices.extract(invoiceText)).values;
 // { vendor: 'Nordlicht GmbH', total: { amount: 540, currency: 'EUR' }, due_date: '2026-11-21' }
+
+// Up to 64 documents in one request, one result each:
+(await invoices.extractBatch([firstText, secondText])).results[1].values;
 ```
 
 It's a LangChain tool, so an agent can call it: `createAgent({ model, tools: [invoices] })`. Without `fields`, the agent picks the fields on each call. A value is `null` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `datetime`, `duration`; a one-item list (`['a product billed']`) returns every mention.
@@ -75,6 +78,13 @@ await new LevantoDecideTool().invoke({
   tags: ['billing', 'bug', 'shipping'],
 });
 // '{"tags":{"billing":1,"bug":1,"shipping":0}}'
+
+// Many decisions in one request: per group, a content (text, image or items to sort) and its questions.
+const batch = await new LevantoDecideTool().decideBatch([
+  { content: ticket, questions: [{ kind: 'yesno', id: 'refund', instructions: 'Asking for money back?' }] },
+  { items: ['Typo on the pricing page', 'Database down'], questions: [{ kind: 'sort', instructions: 'Most urgent first' }] },
+]);
+batch.results[0].answers[0].result?.result; // { answer: 'yes', probability: 0.98 }
 ```
 
 ## Guard and route agents

@@ -223,4 +223,21 @@ describe('LevantoExtractTool', () => {
     expect(JSON.stringify(tool)).not.toContain(KEY);
     expect(() => new LevantoExtractTool()).toThrow(/LEVANTO_API_KEY/);
   });
+
+  it('extractBatch sends every document in one /v1/extract/batch request', async () => {
+    const BATCH = { results: [{ ok: true, values: EXTRACTED.values, results: EXTRACTED.results }, { ok: false, error: 'too long' }], meta: { model: 'levanto-sage-2' } };
+    const m = mockFetch({ status: 503, body: { detail: 'busy' } }, { body: BATCH });
+    const tool = new LevantoExtractTool({ apiKey: KEY, fields: FIELDS, fetch: m.fetch });
+    const data = await tool.extractBatch(['INVOICE 1', 'INVOICE 2']);
+    expect(m.calls).toHaveLength(2);
+    expect(m.calls[1].url).toBe('https://api.levanto.ai/v1/extract/batch');
+    expect(m.calls[1].body).toEqual({ contents: ['INVOICE 1', 'INVOICE 2'], extract: FIELDS });
+    expect(data.results[0].values?.total).toEqual({ amount: 540, currency: 'EUR' });
+    expect(data.results[1].ok).toBe(false);
+    await expect(tool.extractBatch([])).rejects.toThrow(/1 to 64/);
+    await expect(tool.extractBatch(Array(65).fill('x'))).rejects.toThrow(/1 to 64/);
+    await expect(tool.extractBatch(['ok', ' '])).rejects.toThrow(/document's text/);
+    await expect(new LevantoExtractTool({ apiKey: KEY, fetch: m.fetch }).extractBatch(['x'])).rejects.toThrow(/Say which fields/);
+    expect(m.calls).toHaveLength(2);
+  });
 });

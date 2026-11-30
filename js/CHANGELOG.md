@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 (2026-11-30)
+
+- `LevantoDecideTool.decideBatch`: many decisions in one `POST /decide/batch` request. Each group has one content (text, an image, or items to sort) and its questions, of any kind. Returns one result per group, in order.
+- `LevantoExtractTool.extractBatch`: the same fields from up to 64 documents in one `POST /v1/extract/batch` request, instead of one request per document. Returns one result per document, in order.
+
 ## 0.3.1 (2026-11-29)
 
 - Fix: assistant text in a conversation is sent to `/v1/decisions` as `output_text`. 0.3.0 sent `input_text`, which the API rejects, so the guard and router middleware failed whenever the agent wrote text next to a tool call. Whitespace-only assistant text is skipped.

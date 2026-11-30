@@ -155,6 +155,16 @@ def test_extract_tool_directly_and_in_an_agent():
     assert "540" in result["messages"][-1].content
 
 
+def test_extract_batch():
+    from langchain_levanto import LevantoExtractTool
+
+    tool = LevantoExtractTool(fields={"vendor": "the company issuing the invoice", "total": {"type": "money"}})
+    data = tool.extract_batch([INVOICE, "Invoice 88 from Acme Corp. Amount due $1,200.50."])
+    assert [r["ok"] for r in data["results"]] == [True, True]
+    assert data["results"][0]["values"]["total"] == {"amount": 540.0, "currency": "EUR"}
+    assert data["results"][1]["values"]["total"] == {"amount": 1200.5, "currency": "USD"}
+
+
 # A 1x1 red PNG.
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
@@ -216,3 +226,36 @@ def test_decide_tool_tags():
     )
     assert out["tags"]["billing"] > 0.9 and out["tags"]["shipping"] < 0.1
     print("decide tags", out)
+
+
+def test_decide_batch():
+    from langchain_levanto import LevantoDecideTool
+
+    data = LevantoDecideTool().decide_batch(
+        [
+            {
+                "content": "I was charged twice and the app crashes when I open settings.",
+                "questions": [
+                    {"kind": "yesno", "id": "refund", "instructions": "Is the customer asking for money back?"},
+                    {"kind": "choice", "id": "team", "instructions": "Which team should handle this?", "options": ["billing", "shipping"]},
+                    {"kind": "scale", "id": "urgency", "instructions": "How urgent is this?", "levels": ["low", "medium", "high"]},
+                    {"kind": "tags", "id": "topics", "tags": ["billing", "bug", "shipping"]},
+                ],
+            },
+            {
+                "items": ["Typo on the pricing page", "Database is down for all customers"],
+                "questions": [{"kind": "sort", "instructions": "Most urgent first"}],
+            },
+            {"image": f"data:image/png;base64,{PNG}", "questions": [{"kind": "yesno", "instructions": "Is the image red?"}]},
+        ]
+    )
+    answers = [[a["result"]["result"] if a["ok"] else a["error"] for a in r["answers"]] for r in data["results"]]
+    print("decide batch", json.dumps(answers), data["meta"]["question_count"])
+    ticket, ranked, image = answers
+    assert ticket[0]["answer"] == "yes"
+    assert ticket[1]["chosen"] == "billing"
+    assert ticket[2]["expectation"] > 1
+    assert {t["id"]: t["applies"] for t in ticket[3]["tags"]} == {"billing": True, "bug": True, "shipping": False}
+    assert ranked[0]["sorted"] == ["1", "0"]
+    assert image[0]["answer"] == "yes"
+    assert data["meta"]["question_count"] == 6

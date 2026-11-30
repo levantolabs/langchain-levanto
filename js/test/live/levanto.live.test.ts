@@ -126,6 +126,14 @@ live('live', { timeout: 120_000 }, () => {
     expect(String(result.messages.at(-1)?.content)).toMatch(/540/);
   });
 
+  it('extracts the same fields from several documents in one call', async () => {
+    const tool = new LevantoExtractTool({ fields: { vendor: 'the company issuing the invoice', total: { type: 'money' } } });
+    const data = await tool.extractBatch(['Invoice from Nordlicht GmbH. Total due: 540.00 EUR.', 'Invoice 88 from Acme Corp. Amount due $1,200.50.']);
+    expect(data.results.map((r) => r.ok)).toEqual([true, true]);
+    expect(data.results[0].values?.total).toEqual({ amount: 540, currency: 'EUR' });
+    expect(data.results[1].values?.total).toEqual({ amount: 1200.5, currency: 'USD' });
+  });
+
   it('decides on an image, and the guard and router work with one in the conversation', async () => {
     const image = { type: 'image', data: PNG, mimeType: 'image/png' } as any;
     const question = new HumanMessage({ content: [{ type: 'text', text: 'Customer message with a screenshot.' }, image] });
@@ -193,5 +201,30 @@ live('live', { timeout: 120_000 }, () => {
     console.log('decide tags', out);
     expect(out.tags.billing).toBeGreaterThan(0.9);
     expect(out.tags.shipping).toBeLessThan(0.1);
+  });
+
+  it('answers every kind of question, an image included, in one batch call', async () => {
+    const data = await new LevantoDecideTool().decideBatch([
+      {
+        content: 'I was charged twice and the app crashes when I open settings.',
+        questions: [
+          { kind: 'yesno', id: 'refund', instructions: 'Is the customer asking for money back?' },
+          { kind: 'choice', id: 'team', instructions: 'Which team should handle this?', options: ['billing', 'shipping'] },
+          { kind: 'scale', id: 'urgency', instructions: 'How urgent is this?', levels: ['low', 'medium', 'high'] },
+          { kind: 'tags', id: 'topics', tags: ['billing', 'bug', 'shipping'] },
+        ],
+      },
+      { items: ['Typo on the pricing page', 'Database is down for all customers'], questions: [{ kind: 'sort', instructions: 'Most urgent first' }] },
+      { image: `data:image/png;base64,${PNG}`, questions: [{ kind: 'yesno', instructions: 'Is the image red?' }] },
+    ]);
+    const [ticket, ranked, image] = data.results.map((r) => r.answers.map((a) => (a.ok ? a.result?.result : a.error) as any));
+    console.log('decide batch', JSON.stringify([ticket, ranked, image]), data.meta.question_count);
+    expect(ticket[0].answer).toBe('yes');
+    expect(ticket[1].chosen).toBe('billing');
+    expect(ticket[2].expectation).toBeGreaterThan(1);
+    expect(Object.fromEntries(ticket[3].tags.map((t: any) => [t.id, t.applies]))).toEqual({ billing: true, bug: true, shipping: false });
+    expect(ranked[0].sorted).toEqual(['1', '0']);
+    expect(image[0].answer).toBe('yes');
+    expect(data.meta.question_count).toBe(6);
   });
 });
