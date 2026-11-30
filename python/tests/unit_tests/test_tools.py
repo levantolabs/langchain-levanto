@@ -105,3 +105,39 @@ def test_key_from_env_and_not_serialized(monkeypatch):
     monkeypatch.delenv("LEVANTO_API_KEY")
     with pytest.raises(ValueError, match="LEVANTO_API_KEY"):
         LevantoExtractTool()
+
+
+BATCH = {
+    "results": [
+        {"ok": True, "values": RESPONSE["values"], "results": RESPONSE["results"]},
+        {"ok": False, "error": "Content plus definitions exceed 16384 tokens"},
+    ],
+    "meta": {"model": "levanto-sage-2"},
+}
+
+
+def test_extract_batch_sends_one_request():
+    calls = []
+    tool = make(calls, (200, BATCH), fields=FIELDS)
+    data = tool.extract_batch(["INVOICE 1", "INVOICE 2"])
+    assert str(calls[0].url) == "https://api.levanto.ai/v1/extract/batch"
+    assert json.loads(calls[0].content) == {"contents": ["INVOICE 1", "INVOICE 2"], "extract": FIELDS}
+    assert data["results"][0]["values"]["total"] == {"amount": 540.0, "currency": "EUR"}
+    assert data["results"][1]["ok"] is False
+    open_tool = make(calls, (200, BATCH))
+    open_tool.extract_batch(("A",), {"po": "purchase order number"})
+    assert json.loads(calls[1].content) == {"contents": ["A"], "extract": {"po": "purchase order number"}}
+
+
+async def test_async_extract_batch_and_validation():
+    calls = []
+    tool = make(calls, (503, {"detail": "busy"}), (200, BATCH), fields=FIELDS)
+    data = await tool.aextract_batch(["INVOICE 1", "INVOICE 2"])
+    assert len(calls) == 2
+    assert len(data["results"]) == 2
+    for bad, match in [("one string", "list of 1 to 64"), ([], "list of 1 to 64"), (["x"] * 65, "list of 1 to 64"), (["ok", " "], "document's text")]:
+        with pytest.raises(ValueError, match=match):
+            tool.extract_batch(bad)
+    with pytest.raises(ValueError, match="Say which fields"):
+        make(calls, (200, BATCH)).extract_batch(["x"])
+    assert len(calls) == 2

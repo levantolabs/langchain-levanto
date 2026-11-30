@@ -54,6 +54,7 @@ class LevantoExtractTool(BaseTool):
     )
     invoices.extract(invoice_text)["values"]
     # {"vendor": "Nordlicht GmbH", "total": {"amount": 540.0, "currency": "EUR"}, ...}
+    invoices.extract_batch([first_text, second_text])["results"][1]["values"]
 
     agent = create_agent(model, tools=[invoices])
     ```
@@ -116,11 +117,29 @@ class LevantoExtractTool(BaseTool):
 
     def extract(self, content: str, fields: dict[str, JsonValue] | None = None) -> dict[str, Any]:
         """Call `POST /v1/extract` and return its response: `values`, `results` and `meta`."""
-        payload = self._payload(content, fields)
+        return self._post(self._endpoint, self._payload(content, fields))
+
+    async def aextract(self, content: str, fields: dict[str, JsonValue] | None = None) -> dict[str, Any]:
+        """Async `extract`."""
+        return await self._apost(self._endpoint, self._payload(content, fields))
+
+    def extract_batch(self, contents: list[str], fields: dict[str, JsonValue] | None = None) -> dict[str, Any]:
+        """Call `POST /v1/extract/batch`: the same fields from up to 64 documents in one request.
+
+        Returns `results`, one item per document in order (`ok`, then `values` and `results`, or `error`),
+        and `meta`.
+        """
+        return self._post(self._batch_endpoint, self._batch_payload(contents, fields))
+
+    async def aextract_batch(self, contents: list[str], fields: dict[str, JsonValue] | None = None) -> dict[str, Any]:
+        """Async `extract_batch`."""
+        return await self._apost(self._batch_endpoint, self._batch_payload(contents, fields))
+
+    def _post(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.client is not None  # set by _setup
         for attempt in range(self.max_retries + 1):
             try:
-                response = self.client.post(self._endpoint, json=payload, headers=self._headers)
+                response = self.client.post(url, json=payload, headers=self._headers)
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
                 if attempt == self.max_retries:
                     raise
@@ -134,13 +153,11 @@ class LevantoExtractTool(BaseTool):
             return response.json()
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def aextract(self, content: str, fields: dict[str, JsonValue] | None = None) -> dict[str, Any]:
-        """Async `extract`."""
-        payload = self._payload(content, fields)
+    async def _apost(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.async_client is not None  # set by _setup
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self.async_client.post(self._endpoint, json=payload, headers=self._headers)
+                response = await self.async_client.post(url, json=payload, headers=self._headers)
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
                 if attempt == self.max_retries:
                     raise
@@ -177,6 +194,10 @@ class LevantoExtractTool(BaseTool):
         return f"{self.base_url.rstrip('/')}/v1/extract"
 
     @property
+    def _batch_endpoint(self) -> str:
+        return f"{self._endpoint}/batch"
+
+    @property
     def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self.api_key.get_secret_value()}",
@@ -188,11 +209,23 @@ class LevantoExtractTool(BaseTool):
         if not isinstance(content, str) or not content.strip():
             msg = "content must be the document's text."
             raise ValueError(msg)
+        return {"content": content, "extract": self._fields(fields)}
+
+    def _batch_payload(self, contents: list[str], fields: dict[str, JsonValue] | None) -> dict[str, Any]:
+        if isinstance(contents, str) or not isinstance(contents, (list, tuple)) or not 1 <= len(contents) <= 64:
+            msg = "contents must be a list of 1 to 64 documents."
+            raise ValueError(msg)
+        if any(not isinstance(c, str) or not c.strip() for c in contents):
+            msg = "Each of contents must be a document's text."
+            raise ValueError(msg)
+        return {"contents": list(contents), "extract": self._fields(fields)}
+
+    def _fields(self, fields: dict[str, JsonValue] | None) -> dict[str, JsonValue]:
         extract = self.fields if self.fields else fields
         if not extract:
             msg = "Say which fields to extract: pass fields, or set them on the tool."
             raise ValueError(msg)
-        return {"content": content, "extract": extract}
+        return extract
 
 
 def summarize(data: dict[str, Any]) -> dict[str, Any]:

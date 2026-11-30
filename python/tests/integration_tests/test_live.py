@@ -155,6 +155,16 @@ def test_extract_tool_directly_and_in_an_agent():
     assert "540" in result["messages"][-1].content
 
 
+def test_extract_batch():
+    from langchain_levanto import LevantoExtractTool
+
+    tool = LevantoExtractTool(fields={"vendor": "the company issuing the invoice", "total": {"type": "money"}})
+    data = tool.extract_batch([INVOICE, "Invoice 88 from Acme Corp. Amount due $1,200.50."])
+    assert [r["ok"] for r in data["results"]] == [True, True]
+    assert data["results"][0]["values"]["total"] == {"amount": 540.0, "currency": "EUR"}
+    assert data["results"][1]["values"]["total"] == {"amount": 1200.5, "currency": "USD"}
+
+
 # A 1x1 red PNG.
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 

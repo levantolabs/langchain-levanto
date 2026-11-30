@@ -11,6 +11,7 @@ export {
   LevantoExtractTool,
   type DecideInput,
   type ExtractField,
+  type ExtractBatchResponse,
   type ExtractResponse,
   type LevantoDecideToolFields,
   type LevantoExtractToolFields,

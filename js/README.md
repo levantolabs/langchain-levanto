@@ -44,6 +44,9 @@ const invoices = new LevantoExtractTool({
 });
 (await invoices.extract(invoiceText)).values;
 // { vendor: 'Nordlicht GmbH', total: { amount: 540, currency: 'EUR' }, due_date: '2026-11-21' }
+
+// Up to 64 documents in one request, one result each:
+(await invoices.extractBatch([firstText, secondText])).results[1].values;
 ```
 
 It's a LangChain tool, so an agent can call it: `createAgent({ model, tools: [invoices] })`. Without `fields`, the agent picks the fields on each call. A value is `null` when the document doesn't state it. Types: `text`, `integer`, `decimal`, `money`, `date`, `time`, `datetime`, `duration`; a one-item list (`['a product billed']`) returns every mention.

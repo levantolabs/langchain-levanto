@@ -34,6 +34,12 @@ export interface ExtractResponse {
   meta?: Record<string, unknown>;
 }
 
+/** The `/v1/extract/batch` response: one item per document, in request order. */
+export interface ExtractBatchResponse {
+  results: Array<{ ok: boolean; values?: Record<string, unknown>; results?: Record<string, unknown>; error?: string | null }>;
+  meta?: Record<string, unknown>;
+}
+
 const FIELDS_HELP =
   'Field name → what to extract. A field is a description string, {"type", "definition"} with type text, integer, ' +
   'decimal, money, date, time, datetime or duration, or a one-item list for every mention, e.g. ["a product billed"].';
@@ -55,6 +61,7 @@ type Input = { content: string; fields?: Record<string, ExtractField> };
  *   fields: { vendor: 'the company issuing the invoice', total: { type: 'money' }, due_date: { type: 'date' } },
  * });
  * (await invoices.extract(invoiceText)).values; // { vendor: 'Nordlicht GmbH', total: { amount: 540, currency: 'EUR' }, ... }
+ * (await invoices.extractBatch([firstText, secondText])).results[1].values;
  * const agent = createAgent({ model, tools: [invoices] });
  * ```
  */
@@ -106,20 +113,38 @@ export class LevantoExtractTool extends StructuredTool {
   /** Calls `POST /v1/extract` and returns its response: `values`, `results` and `meta`. */
   async extract(content: string, fields?: Record<string, ExtractField>, options: { signal?: AbortSignal } = {}): Promise<ExtractResponse> {
     if (typeof content !== 'string' || !content.trim()) throw new Error("content must be the document's text.");
+    return this.post<ExtractResponse>('/v1/extract', { content, extract: this.fieldsFor(fields) }, options.signal);
+  }
+
+  /**
+   * Calls `POST /v1/extract/batch`: the same fields from up to 64 documents in one request.
+   * Returns `results`, one item per document in order (`ok`, then `values` and `results`, or `error`), and `meta`.
+   */
+  async extractBatch(contents: string[], fields?: Record<string, ExtractField>, options: { signal?: AbortSignal } = {}): Promise<ExtractBatchResponse> {
+    if (!Array.isArray(contents) || contents.length < 1 || contents.length > 64) throw new Error('contents must be a list of 1 to 64 documents.');
+    if (contents.some((c) => typeof c !== 'string' || !c.trim())) throw new Error("Each of contents must be a document's text.");
+    return this.post<ExtractBatchResponse>('/v1/extract/batch', { contents, extract: this.fieldsFor(fields) }, options.signal);
+  }
+
+  private fieldsFor(fields?: Record<string, ExtractField>): Record<string, ExtractField> {
     const extract = this.fields ?? fields;
     if (!extract || Object.keys(extract).length === 0) throw new Error('Say which fields to extract: pass fields, or set them on the tool.');
-    const body = JSON.stringify({ content, extract });
-    return this.caller.callWithOptions({ signal: options.signal }, async () => {
+    return extract;
+  }
+
+  private async post<T>(path: string, payload: unknown, signal?: AbortSignal): Promise<T> {
+    const body = JSON.stringify(payload);
+    return this.caller.callWithOptions({ signal }, async () => {
       const timeout = AbortSignal.timeout(this.timeout);
-      const response = await this.fetchImpl(`${this.baseUrl}/v1/extract`, {
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
         body,
-        signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       const text = await response.text();
       if (!response.ok) throw toError(response.status, text);
-      return JSON.parse(text) as ExtractResponse;
+      return JSON.parse(text) as T;
     });
   }
 

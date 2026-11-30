@@ -126,6 +126,14 @@ live('live', { timeout: 120_000 }, () => {
     expect(String(result.messages.at(-1)?.content)).toMatch(/540/);
   });
 
+  it('extracts the same fields from several documents in one call', async () => {
+    const tool = new LevantoExtractTool({ fields: { vendor: 'the company issuing the invoice', total: { type: 'money' } } });
+    const data = await tool.extractBatch(['Invoice from Nordlicht GmbH. Total due: 540.00 EUR.', 'Invoice 88 from Acme Corp. Amount due $1,200.50.']);
+    expect(data.results.map((r) => r.ok)).toEqual([true, true]);
+    expect(data.results[0].values?.total).toEqual({ amount: 540, currency: 'EUR' });
+    expect(data.results[1].values?.total).toEqual({ amount: 1200.5, currency: 'USD' });
+  });
+
   it('decides on an image, and the guard and router work with one in the conversation', async () => {
     const image = { type: 'image', data: PNG, mimeType: 'image/png' } as any;
     const question = new HumanMessage({ content: [{ type: 'text', text: 'Customer message with a screenshot.' }, image] });
