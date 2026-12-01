@@ -36,7 +36,7 @@ response.scores["urgency"].score   # 1.99, from 0 to 2
 
 Options: `reasoning` (`"off"`, `"auto"`, `"on"`), `grounding`, `timeout` (15 s by default, 60 s with reasoning), `max_retries`. `Box` questions aren't supported.
 
-Images go in a message as LangChain image blocks (PNG, JPEG or WebP, base64): `HumanMessage(content=[{"type": "text", "text": "..."}, {"type": "image", "base64": data, "mime_type": "image/png"}])`. Sage reads one image per call, the last one. With an image, a choice takes up to 20 options and a score up to 10 levels; `reasoning` and `grounding` work on text only.
+Images go in a message as LangChain image blocks (PNG, JPEG or WebP, base64): `HumanMessage(content=[{"type": "text", "text": "..."}, {"type": "image", "base64": data, "mime_type": "image/png"}])`. Sage reads one image per call, the last one. With an image, a choice takes up to 20 options and a score up to 10 levels; `grounding` works on text only.
 
 ## Extraction
 
